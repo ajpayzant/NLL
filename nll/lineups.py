@@ -36,7 +36,8 @@ def project_lineup(team: str, asof, pg, gg, roster, RR, GR, inj, overrides: dict
     last_gid = hist.sort_values("date").game_id.iloc[-1] if len(hist) else None
     last_date = hist.date.max() if len(hist) else None
     base = list(hist[hist.game_id == last_gid].player) if last_gid is not None else []
-    base = [p for p in base if (RR.pos.get(p) if p in RR.index else "T") != "G"]
+    gk_ids = set(gg[gg.team == team].player)
+    base = [p for p in base if (RR.pos.get(p) if p in RR.index else "T") != "G" and p not in gk_ids]
     ro = roster[roster.team == team]
     ro_ids = set(ro.player.dropna().astype(int))
     li = latest_injuries(inj, asof)

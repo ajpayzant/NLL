@@ -145,8 +145,11 @@ def rosters() -> pd.DataFrame:
         name = _clean(re.search(r"class='image_hold'>.*?</div>(.*?)</a>", tr, flags=re.S).group(1))
         team = re.search(r"class='location'>([^<]*)</span><span class='name'>([^<]*)<", tr)
         cell = lambda c: (re.search(rf"class='data {c}'[^>]*>([^<]*)<", tr) or [None, ""])[1].strip()
+        img = re.search(r"background-image:url\(([^)]+)\)", tr)
+        logo = re.search(r"<img src='([^']+_Icon_RGB\.svg)'", tr)
         rows.append(dict(pid=pid, name=name, team_name=f"{team.group(1)} {team.group(2)}" if team else None,
-                         num=cell("jersey"), height=cell("height"), weight=cell("weight"), pos=cell("position") or None))
+                         num=cell("jersey"), height=cell("height"), weight=cell("weight"), pos=cell("position") or None,
+                         photo=img.group(1).replace("-80x120", "") if img else None, logo=logo.group(1) if logo else None))
     return pd.DataFrame(rows)
 
 

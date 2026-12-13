@@ -51,7 +51,7 @@ def build(first=2016, last=2027, P=None):
             rec["s_h"], rec["s_a"] = R.team_xg(TR, gm.home, gm.away)
             ok = True
             for side, t, o in [("h", gm.home, gm.away), ("a", gm.away, gm.home)]:
-                sk = pg[(pg.game_id == gm.game_id) & (pg.team == t)]
+                sk = pg[(pg.game_id == gm.game_id) & (pg.team == t) & (pg.pos != "G")]
                 gk = gg[(gg.game_id == gm.game_id) & (gg.team == t)]
                 if len(sk) < 10:
                     ok = False

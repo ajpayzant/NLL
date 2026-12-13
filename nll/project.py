@@ -1,6 +1,13 @@
-"""Build projections for upcoming games + season simulation -> data/lake/proj_*.parquet.
+"""Projection engine: ratings as of a date, lineups, game simulation, season simulation.
 
-    python -m nll.project            # as of today
+    python -m nll.project            # precompute upcoming games + season (what the refresh job runs)
+
+Overrides (all optional, JSON-serialisable; the app keeps them per visitor, the refresh job reads
+data/overrides/overrides.json):
+    players:  {pid: {"sog": 9.0, "shp": 0.22, "a": 3.1, "lb": 5.0, "cto": .., "to": .., "pim": ..}}  # real units
+    goalie_sv: {pid: 0.795}
+    teams:    {TEAM: {"scratch": [pid], "add": [pid], "goalie": pid, "att": +0.5, "def": -0.3}}   # per game day
+    season:   {"team": {TEAM: {"att": .., "def": ..}}, "moves": {pid: TEAM}, "games": {pid: n_missed}}
 """
 from __future__ import annotations
 
@@ -15,13 +22,13 @@ from . import model as M
 from . import ratings as R
 from .paths import CURRENT_SEASON, LAKE, OVERRIDES
 
-PROP_LINES = dict(g=[1, 2, 3, 4, 5], a=[1, 2, 3, 4, 5, 6], pts=[2, 3, 4, 5, 6, 7, 8, 9], sog=[3, 4, 5, 6, 7, 8, 9, 10, 11, 12], lb=[3, 4, 5, 6, 7, 8])
+N_SIMS = 10000
+PROP_K = dict(g=6, a=8, pts=11, sog=14, lb=10, cto=4, to=5, pim=4)
 
 
 def load():
-    t = {k: pd.read_parquet(LAKE / f"{k}.parquet") for k in
-         ["games", "player_games", "goalie_games", "players", "rosters", "injuries", "schedule"]}
-    return t
+    return {k: pd.read_parquet(LAKE / f"{k}.parquet") for k in
+            ["games", "player_games", "goalie_games", "players", "rosters", "injuries", "schedule"]}
 
 
 def load_overrides() -> dict:
@@ -29,10 +36,16 @@ def load_overrides() -> dict:
     return json.loads(p.read_text()) if p.exists() else {}
 
 
+def _tuned() -> dict:
+    p = LAKE / "params.json"
+    return json.loads(p.read_text()) if p.exists() else {}
+
+
 def apply_player_overrides(r: pd.DataFrame, ov: dict) -> pd.DataFrame:
-    """ov = {player_id: {"sog": 9.0, "shp": 0.22, "a": 3.1, "lb": ...}} in real units."""
+    if not ov:
+        return r
     r = r.copy()
-    for pid, d in (ov or {}).items():
+    for pid, d in ov.items():
         pid = int(pid)
         if pid not in r.index:
             continue
@@ -45,7 +58,7 @@ def apply_player_overrides(r: pd.DataFrame, ov: dict) -> pd.DataFrame:
 
 
 class Context:
-    """Ratings as of a date; reused across all games that day (the app builds one per refresh)."""
+    """Ratings as of the morning of `asof` (only games before it)."""
 
     def __init__(self, T, asof, P: R.Params | None = None):
         self.T = T
@@ -56,17 +69,16 @@ class Context:
         self.RR = R.runners(pg, self.asof, self.P, self.pri)
         self.GR, self.lg = R.goalies(gg, self.asof, self.P)
         self.TR = R.teams(R.team_games(T["games"], pg), self.asof, self.P)
-        names = T["players"].set_index("player").name
-        self.names = names
-        self.pos = T["players"].set_index("player").pos
-        # league mean lineup goal rate (16 runners) for scaling
-        cur = pg[(pg.date < self.asof) & (pg.date >= self.asof - pd.Timedelta(days=400))]
-        lineup_g = []
-        for (gid, team), d in cur.groupby(["game_id", "team"]):
-            lineup_g.append(self.RR.g.reindex(d.player).fillna(self.pri.g.get("T", 0.3) * self.P.prior_scale).sum())
-        self.lineup_mean = float(np.mean(lineup_g)) if lineup_g else 11.0
+        pl = T["players"].set_index("player")
+        self.names = pl.name
+        self.pos = pl.pos
+        cur = pg[(pg.date < self.asof) & (pg.date >= self.asof - pd.Timedelta(days=400)) & (pg.pos != "G")]
+        fill = self.pri.g.get("T", 0.3) * self.P.prior_scale
+        s = cur[["game_id", "team", "player"]].assign(g=self.RR.g.reindex(cur.player).fillna(fill).to_numpy())
+        self.lineup_mean = float(s.groupby(["game_id", "team"]).g.sum().mean()) if len(s) else 11.0
         self.C = M.coef()
 
+    # ---------------------------------------------------------------- tables
     def runner_table(self, ids) -> pd.DataFrame:
         rows = []
         for p in ids:
@@ -78,100 +90,326 @@ class Context:
         r = pd.DataFrame(rows)
         r.index = list(ids)
         r["name"] = self.names.reindex(r.index).fillna("?").to_numpy()
-        r["pos"] = [self.pos.get(p) if isinstance(self.pos.get(p), str) else r.pos.get(p, "T") for p in r.index]
+        r["pos"] = [self.pos.get(p) if isinstance(self.pos.get(p), str) and self.pos.get(p) != "G" else
+                    (r.pos.get(p) if isinstance(r.pos.get(p), str) else "T") for p in r.index]
         return r
 
-    def side(self, lu: dict, ov: dict) -> M.TeamSide:
+    def goalie_sv(self, g, ov: dict | None = None) -> float:
+        v = (ov or {}).get("goalie_sv", {}).get(str(g))
+        return float(v) if v is not None else float(self.GR.sv.get(g, self.lg - 0.01))
+
+    def team_rating(self, t: str) -> float:
+        """Score-rating margin vs an average team, neutral site (goals per game)."""
+        return float(self.TR["att"].get(t, 0) - self.TR["dfn"].get(t, 0))
+
+    # ---------------------------------------------------------------- lineups
+    def actual_lineup(self, game_id, team) -> dict | None:
+        pg, gg = self.T["player_games"], self.T["goalie_games"]
+        sk = pg[(pg.game_id == game_id) & (pg.team == team)]
+        gk_ids = set(gg[gg.team == team].player) | set(self.pos[self.pos == "G"].index)
+        sk = sk[~sk.player.isin(gk_ids) & (sk.pos != "G")]
+        if len(sk) < 8:
+            return None
+        gk = gg[(gg.game_id == game_id) & (gg.team == team)].sort_values("sec", ascending=False)
+        return dict(team=team, runners=[int(p) for p in sk.player], goalie=int(gk.player.iat[0]) if len(gk) else None,
+                    removed=[], filled=[], out=[], questionable=[], injuries=[], source="actual",
+                    last_game=game_id, last_date=None)
+
+    def lineup(self, team, ov: dict | None = None, game_id=None, use_actual=False) -> dict:
+        tov = (ov or {}).get("teams", {}).get(team, {})
+        if use_actual and game_id is not None:
+            lu = self.actual_lineup(game_id, team)
+            if lu is not None:
+                if tov.get("scratch") or tov.get("add") or tov.get("goalie"):
+                    lu["runners"] = [p for p in lu["runners"] if p not in set(tov.get("scratch", []))] + \
+                                    [int(p) for p in tov.get("add", []) if int(p) not in lu["runners"]]
+                    if tov.get("goalie"):
+                        lu["goalie"] = int(tov["goalie"])
+                    lu["source"] = "override"
+                return lu
+        T = self.T
+        lu = LU.project_lineup(team, self.asof, T["player_games"], T["goalie_games"], self._roster(ov), self.RR, self.GR,
+                               T["injuries"], tov)
+        lu["source"] = "override" if (tov.get("scratch") or tov.get("add") or tov.get("goalie")) else "last game"
+        return lu
+
+    def _roster(self, ov):
+        ro = self.T["rosters"]
+        moves = (ov or {}).get("season", {}).get("moves", {})
+        if moves:
+            ro = ro.copy()
+            for pid, to in moves.items():
+                pid = int(pid)
+                if (ro.player == pid).any():
+                    ro.loc[ro.player == pid, "team"] = to
+                else:
+                    ro = pd.concat([ro, pd.DataFrame([dict(player=pid, name=self.names.get(pid, "?"), team=to,
+                                                           pos=self.pos.get(pid))])], ignore_index=True)
+        return ro
+
+    def side(self, lu: dict, ov: dict | None, team_adj: dict | None = None) -> M.TeamSide:
+        ov = ov or {}
         r = apply_player_overrides(self.runner_table(lu["runners"]), ov.get("players", {}))
         g = lu["goalie"]
-        sv = ov.get("goalie_sv", {}).get(str(g)) if g is not None else None
-        sv = float(sv) if sv is not None else float(self.GR.sv.get(g, self.lg - 0.01))
-        return M.TeamSide(team=lu["team"], runners=r, goalie=g, goalie_sv=sv, saf=float(self.TR["sa_f"].get(lu["team"], 1.0)))
+        t = lu["team"]
+        adj = dict(att=0.0, defn=0.0)
+        s_adj = ov.get("season", {}).get("team", {}).get(t, {})
+        g_adj = ov.get("teams", {}).get(t, {})
+        adj["att"] = float(s_adj.get("att", 0) or 0) + float(g_adj.get("att", 0) or 0)
+        adj["defn"] = float(s_adj.get("def", 0) or 0) + float(g_adj.get("def", 0) or 0)
+        return M.TeamSide(team=t, runners=r, goalie=g, goalie_sv=self.goalie_sv(g, ov),
+                          saf=float(self.TR["sa_f"].get(t, 1.0)), att_adj=adj["att"], def_adj=adj["defn"],
+                          source=lu.get("source", "last game"), info=lu)
 
-    def game(self, home: str, away: str, overrides: dict | None = None, n_sims: int = 20000, seed: int = 0):
+    # ---------------------------------------------------------------- game
+    def xg(self, H: M.TeamSide, A: M.TeamSide, neutral: bool = False) -> tuple[float, float]:
+        sh, sa = R.team_xg(self.TR, H.team, A.team)
+        if neutral:
+            e = self.TR["home"] / 2
+            sh, sa = sh - e, sa + e
+        mh = M.expected_goals(sh, H.runners.g.sum(), self.lineup_mean, self.TR["env"], A.goalie_sv, self.lg, A.saf,
+                              not neutral, self.C)
+        ma = M.expected_goals(sa, A.runners.g.sum(), self.lineup_mean, self.TR["env"], H.goalie_sv, self.lg, H.saf,
+                              False, self.C)
+        mh = max(mh + H.att_adj + A.def_adj, 2.0)
+        ma = max(ma + A.att_adj + H.def_adj, 2.0)
+        return mh, ma
+
+    def game(self, home, away, overrides: dict | None = None, n_sims: int = N_SIMS, seed: int = 0, game_id=None,
+             use_actual: bool = False, neutral: bool = False) -> dict:
         ov = overrides or {}
-        T = self.T
-        lus = {}
-        for t in (home, away):
-            lus[t] = LU.project_lineup(t, self.asof, T["player_games"], T["goalie_games"],
-                                       T["rosters"], self.RR, self.GR, T["injuries"], ov.get("teams", {}).get(t))
-        H, A = self.side(lus[home], ov), self.side(lus[away], ov)
-        sh, sa = R.team_xg(self.TR, home, away)
-        mh = M.expected_goals(sh, H.runners.g.sum(), self.lineup_mean, self.TR["env"], A.goalie_sv, self.lg, A.saf, True, self.C)
-        ma = M.expected_goals(sa, A.runners.g.sum(), self.lineup_mean, self.TR["env"], H.goalie_sv, self.lg, H.saf, False, self.C)
-        # team-level overrides: expected goals multipliers are NOT used; users edit player/goalie inputs instead
-        summ = M.game_summary(mh, ma, self.C)
-        props = []
-        for S, O, mf, ma_ in [(H, A, mh, ma), (A, H, ma, mh)]:
-            sims = M.simulate_players(S, O, mf, ma_, n=n_sims, seed=seed + (0 if S is H else 7), C=self.C)
-            for pid, s in sims.items():
-                row = dict(player=pid, name=S.runners.name.get(pid), pos=S.runners.pos.get(pid), team=S.team, opp=O.team,
-                           r_sog=S.runners.sog.get(pid), r_shp=S.runners.shp.get(pid), r_a=S.runners.a.get(pid))
-                for st in ["g", "a", "pts", "sog", "lb"]:
-                    row[f"{st}_mean"] = float(s[st].mean())
-                    row.update({f"{st}_{k}": v for k, v in M.lines_from_sims(s[st], PROP_LINES[st]).items()})
-                props.append(row)
-            sv, ga = M.goalie_saves(S, O, ma_, n=n_sims, seed=seed + 3)
-            props.append(dict(player=S.goalie, name=self.names.get(S.goalie, "?"), pos="G", team=S.team, opp=O.team,
-                              sv_pct=S.goalie_sv, saves_mean=float(sv.mean()), ga_mean=float(ga.mean()),
-                              **{f"saves_o{L - 0.5:g}": float((sv >= L).mean()) for L in range(30, 51, 2)}))
-        return dict(home=home, away=away, summary=summ, props=pd.DataFrame(props), lineups=lus, sides=(H, A))
+        lh, la = self.lineup(home, ov, game_id, use_actual), self.lineup(away, ov, game_id, use_actual)
+        H, A = self.side(lh, ov), self.side(la, ov)
+        mh, ma = self.xg(H, A, neutral)
+        sim = M.simulate_game(H, A, mh, ma, n=n_sims, seed=seed, C=self.C)
+        return summarize(self, H, A, sim)
 
 
-def _tuned() -> dict:
-    p = LAKE / "params.json"
-    return json.loads(p.read_text()) if p.exists() else {}
+def summarize(ctx: Context, H: M.TeamSide, A: M.TeamSide, sim: dict) -> dict:
+    """Compact, cacheable projection: markets, player means + ladders, goalie means + ladders."""
+    rows = []
+    for S, O in [(H, A), (A, H)]:
+        r = S.runners
+        for pid in r.index:
+            s = sim["players"][pid]
+            row = dict(player=int(pid), Player=r.name.get(pid), Team=S.team, Opp=O.team, Pos=r.pos.get(pid),
+                       r_sog=float(r.sog.get(pid)), r_shp=float(r.shp.get(pid)), r_a=float(r.a.get(pid)),
+                       r_g=float(r.g.get(pid)), gp=float(r.gp.get(pid)) if "gp" in r and pd.notna(r.gp.get(pid)) else 0.0)
+            for st in M.SIM_STATS:
+                row[st] = float(s[st].mean())
+                row[f"{st}_lad"] = M.ladder(s[st], PROP_K[st])
+            rows.append(row)
+        gs = sim["goalies"][S.goalie]
+        rows.append(dict(player=int(S.goalie) if S.goalie is not None else -1, Player=ctx.names.get(S.goalie, "?"),
+                         Team=S.team, Opp=O.team, Pos="G", sv_pct=S.goalie_sv,
+                         sv=float(gs["sv"].mean()), ga=float(gs["ga"].mean()), sf=float(gs["sf"].mean()),
+                         sv_lad=M.ladder(gs["sv"], 70), ga_lad=M.ladder(gs["ga"], 25)))
+    mk = M.markets(sim["sh"].astype(int), sim["sa"].astype(int), sim["ot"], sim["rh"].astype(int), sim["ra"].astype(int))
+    return dict(home=H.team, away=A.team, mu_h=sim["mu_h"], mu_a=sim["mu_a"], markets=mk,
+                sh=sim["sh"], sa=sim["sa"], players=pd.DataFrame(rows),
+                team=dict(home=dict(sog=float(sim["team_tot"][H.team]["sog"].mean())),
+                          away=dict(sog=float(sim["team_tot"][A.team]["sog"].mean()))),
+                lineups={H.team: _lu_info(ctx, H), A.team: _lu_info(ctx, A)})
 
 
-def season_sim(ctx: Context, n: int = 5000, seed: int = 0) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Remaining regular season: each game's win prob from the game model (current lineups), standings and
-    playoff odds (top 8 of the league make the playoffs)."""
+def _lu_info(ctx, S: M.TeamSide) -> dict:
+    i = S.info
+    nm = ctx.names
+    return dict(source=S.source, goalie=S.goalie, goalie_name=nm.get(S.goalie, "?"), goalie_sv=S.goalie_sv,
+                removed=[nm.get(p, p) for p in i.get("removed", [])], filled=[nm.get(p, p) for p in i.get("filled", [])],
+                injuries=i.get("injuries", []), n=len(S.runners), att_adj=S.att_adj, def_adj=S.def_adj,
+                last_date=str(i.get("last_date"))[:10] if i.get("last_date") is not None else None)
+
+
+# ------------------------------------------------------------------------------------------------ season
+PLAYOFF_TEAMS = 8
+
+
+def season_sim(ctx: Context, ov: dict | None = None, n: int = 5000, seed: int = 0, strength_sd: float = 0.6):
+    """Remaining regular season + playoffs. Each simulated season draws a team-strength shock (sd in goals of
+    margin) because strength forecasts are only loosely right. Playoffs (2024- format): top 8, quarterfinals single
+    game at the higher seed (1v8 ...), semifinals best of 3 re-seeded, final best of 3."""
     T = ctx.T
+    ov = ov or {}
     s = T["schedule"]
     s = s[(s.season == CURRENT_SEASON) & (s.phase == "REG")]
     done = s[s.status == "COMP"]
-    left = s[s.status != "COMP"]
+    left = s[s.status != "COMP"].sort_values("date")
     teams = sorted(set(s.home) | set(s.away))
-    W = {t: 0 for t in teams}
-    GF = {t: 0 for t in teams}
-    GA = {t: 0 for t in teams}
-    for r in done.itertuples():
-        W[r.home if r.hg > r.ag else r.away] += 1
-        GF[r.home] += r.hg; GA[r.home] += r.ag; GF[r.away] += r.ag; GA[r.away] += r.hg
-    cache = {}
-    probs = []
-    for r in left.itertuples():
-        k = (r.home, r.away)
-        if k not in cache:
-            g = ctx.game(r.home, r.away, n_sims=2000)
-            cache[k] = (g["summary"]["p_home"], g["summary"]["xg_home"], g["summary"]["xg_away"])
-        probs.append(cache[k])
-    rng = np.random.default_rng(seed)
     idx = {t: i for i, t in enumerate(teams)}
-    wins = np.tile(np.array([W[t] for t in teams], float), (n, 1))
-    gd = np.tile(np.array([GF[t] - GA[t] for t in teams], float), (n, 1))
-    for r, (p, xh, xa) in zip(left.itertuples(), probs):
-        hw = rng.random(n) < p
-        wins[:, idx[r.home]] += hw
-        wins[:, idx[r.away]] += ~hw
-        m = rng.poisson(xh, n) - rng.poisson(xa, n)
-        gd[:, idx[r.home]] += m
-        gd[:, idx[r.away]] -= m
+    nT = len(teams)
+    W0 = np.zeros(nT)
+    GD0 = np.zeros(nT)
+    for r in done.itertuples():
+        W0[idx[r.home if r.hg > r.ag else r.away]] += 1
+        GD0[idx[r.home]] += r.hg - r.ag
+        GD0[idx[r.away]] += r.ag - r.hg
+    # expected goals for every ordered pair from current lineups (incl. overrides) - home and neutral
+    sides = {t: ctx.side(ctx.lineup(t, ov), ov) for t in teams}
+    XG = np.zeros((nT, nT, 2))
+    for h in teams:
+        for a in teams:
+            if h != a:
+                XG[idx[h], idx[a]] = ctx.xg(sides[h], sides[a])
+    rng = np.random.default_rng(seed)
+    shock = rng.normal(0, strength_sd / 2, (n, nT))           # half to attack, half to defence
+    wins = np.tile(W0, (n, 1))
+    gd = np.tile(GD0, (n, 1))
+    gp = {t: int(((s.home == t) | (s.away == t)).sum()) for t in teams}
+    hi = np.array([idx[x] for x in left.home])
+    ai = np.array([idx[x] for x in left.away])
+    for k in range(len(left)):
+        h, a = hi[k], ai[k]
+        mh = np.clip(XG[h, a, 0] + shock[:, h] - shock[:, a], 2, None)
+        ma = np.clip(XG[h, a, 1] + shock[:, a] - shock[:, h], 2, None)
+        gh, ga_ = rng.poisson(mh), rng.poisson(ma)
+        tie = gh == ga_
+        hw = np.where(tie, rng.random(n) < ctx.C["ot_home"], gh > ga_)
+        wins[:, h] += hw
+        wins[:, a] += ~hw
+        gd[:, h] += gh - ga_ + (tie & hw) - (tie & ~hw)
+        gd[:, a] -= gh - ga_ + (tie & hw) - (tie & ~hw)
     key = wins + gd / 1000 + rng.random(wins.shape) * 1e-6
-    rank = (-key).argsort(axis=1).argsort(axis=1) + 1
-    gp = {t: ((s.home == t) | (s.away == t)).sum() for t in teams}
-    out = pd.DataFrame(dict(team=teams, w_now=[W[t] for t in teams], l_now=[((done.home == t) | (done.away == t)).sum() - W[t] for t in teams],
-                            gp=[gp[t] for t in teams], proj_w=wins.mean(0), proj_gd=gd.mean(0), p_playoffs=(rank <= 8).mean(0),
-                            p_first=(rank == 1).mean(0), p_top4=(rank <= 4).mean(0), avg_seed=rank.mean(0)))
+    order = np.argsort(-key, axis=1)                             # n x nT team indices by seed
+    rank = np.empty_like(order)
+    rank[np.arange(n)[:, None], order] = np.arange(1, nT + 1)
+    # playoffs
+    champ = np.zeros(nT); final = np.zeros(nT); semi = np.zeros(nT)
+
+    def p_win(h, a, neutral=False):
+        mh = XG[h, a, 0] + shock[:, h] - shock[:, a]
+        ma = XG[h, a, 1] + shock[:, a] - shock[:, h]
+        return mh, ma
+
+    def play(h, a, rows):
+        mh = np.clip(XG[h, a, 0] + shock[rows, h] - shock[rows, a], 2, None)
+        ma = np.clip(XG[h, a, 1] + shock[rows, a] - shock[rows, h], 2, None)
+        gh, ga_ = rng.poisson(mh), rng.poisson(ma)
+        tie = gh == ga_
+        return np.where(tie, rng.random(len(rows)) < ctx.C["ot_home"], gh > ga_)
+
+    if nT >= PLAYOFF_TEAMS:
+        seeds = order[:, :PLAYOFF_TEAMS]                         # n x 8 team indices
+        rows = np.arange(n)
+
+        def game_vec(home_idx, away_idx):
+            mh = np.clip(XG[home_idx, away_idx, 0] + shock[rows, home_idx] - shock[rows, away_idx], 2, None)
+            ma = np.clip(XG[home_idx, away_idx, 1] + shock[rows, away_idx] - shock[rows, home_idx], 2, None)
+            gh, ga_ = rng.poisson(mh), rng.poisson(ma)
+            tie = gh == ga_
+            return np.where(tie, rng.random(n) < ctx.C["ot_home"], gh > ga_)
+
+        def series(hi_seed, lo_seed, hi_team, lo_team):   # best of 3: games at hi, lo, hi
+            w1 = game_vec(hi_team, lo_team)
+            w2 = ~game_vec(lo_team, hi_team)
+            w3 = game_vec(hi_team, lo_team)
+            hi_wins = (w1 & w2) | (w1 & ~w2 & w3) | (~w1 & w2 & w3)
+            return np.where(hi_wins, hi_team, lo_team), np.where(hi_wins, hi_seed, lo_seed)
+
+        qf_w, qf_s = [], []
+        for a_, b_ in [(0, 7), (1, 6), (2, 5), (3, 4)]:
+            ht, lt = seeds[:, a_], seeds[:, b_]
+            w = game_vec(ht, lt)
+            qf_w.append(np.where(w, ht, lt)); qf_s.append(np.where(w, a_, b_))
+        qw, qs = np.stack(qf_w, 1), np.stack(qf_s, 1)
+        o = np.argsort(qs, axis=1)                               # re-seed
+        qw = np.take_along_axis(qw, o, 1); qs = np.take_along_axis(qs, o, 1)
+        for t in range(4):
+            np.add.at(semi, qw[:, t], 1)
+        f1, fs1 = series(qs[:, 0], qs[:, 3], qw[:, 0], qw[:, 3])
+        f2, fs2 = series(qs[:, 1], qs[:, 2], qw[:, 1], qw[:, 2])
+        np.add.at(final, f1, 1); np.add.at(final, f2, 1)
+        hi_first = fs1 < fs2
+        c, _ = series(np.where(hi_first, fs1, fs2), np.where(hi_first, fs2, fs1), np.where(hi_first, f1, f2),
+                      np.where(hi_first, f2, f1))
+        np.add.at(champ, c, 1)
+    out = pd.DataFrame(dict(team=teams, w=W0.astype(int), l=[sum(((done.home == t) | (done.away == t))) - int(W0[idx[t]]) for t in teams],
+                            gp=[gp[t] for t in teams], proj_w=wins.mean(0), proj_gd=gd.mean(0),
+                            w_p10=np.percentile(wins, 10, axis=0), w_p90=np.percentile(wins, 90, axis=0),
+                            playoffs=(rank <= PLAYOFF_TEAMS).mean(0), top4=(rank <= 4).mean(0), first=(rank == 1).mean(0),
+                            last=(rank == nT).mean(0), semi=semi / n, final=final / n, champion=champ / n,
+                            avg_seed=rank.mean(0)))
     out["proj_l"] = out.gp - out.proj_w
-    out["rating"] = [ctx.TR["att"].get(t, 0) - ctx.TR["dfn"].get(t, 0) for t in teams]
-    games = left[["nll_id", "date", "home", "away"]].copy()
-    games["p_home"] = [p for p, _, _ in probs]
-    games["xg_home"] = [x for _, x, _ in probs]
-    games["xg_away"] = [x for _, _, x in probs]
-    return out.sort_values("proj_w", ascending=False), games
+    out["rating"] = [ctx.team_rating(t) + sides[t].att_adj - sides[t].def_adj for t in teams]
+    out["xg_for"] = [np.mean([XG[idx[t], j, 0] for j in range(nT) if j != idx[t]] +
+                             [XG[j, idx[t], 1] for j in range(nT) if j != idx[t]]) for t in teams]
+    out["xg_against"] = [np.mean([XG[idx[t], j, 1] for j in range(nT) if j != idx[t]] +
+                                 [XG[j, idx[t], 0] for j in range(nT) if j != idx[t]]) for t in teams]
+    wd = pd.DataFrame({t: np.bincount(wins[:, idx[t]].astype(int), minlength=gp[t] + 1)[:gp[t] + 1] / n for t in teams})
+    seeds_d = pd.DataFrame({t: np.bincount(rank[:, idx[t]], minlength=nT + 1)[1:] / n for t in teams}).T
+    seeds_d.columns = range(1, nT + 1)
+    sched = left[["nll_id", "date", "home", "away", "week"]].copy()
+    from scipy.stats import skellam
+    ph = []
+    for h, a in zip(hi, ai):
+        mh, ma = XG[h, a]
+        ph.append(float(1 - skellam.cdf(0, mh, ma) + skellam.pmf(0, mh, ma) * ctx.C["ot_home"]))
+    sched["p_home"] = ph
+    sched["xg_home"] = [XG[h, a, 0] for h, a in zip(hi, ai)]
+    sched["xg_away"] = [XG[h, a, 1] for h, a in zip(hi, ai)]
+    return dict(table=out.sort_values(["proj_w", "proj_gd"], ascending=False).reset_index(drop=True), wins_dist=wd,
+                seeds=seeds_d, schedule=sched, sides=sides, XG=XG, teams=teams, n=n)
 
 
+def player_season(ctx: Context, sim: dict, ov: dict | None = None) -> pd.DataFrame:
+    """Season totals = actual so far + rate x remaining games x dress probability. Team goals scale to the team's
+    projected goals in its remaining games (from the season simulation's matchups)."""
+    ov = ov or {}
+    T = ctx.T
+    pg = T["player_games"]
+    cur = pg[(pg.season == CURRENT_SEASON) & ~pg.playoffs]
+    act = cur.groupby("player").agg(gp=("game_id", "nunique"), g=("g", "sum"), a=("a", "sum"), pts=("pts", "sum"),
+                                    sog=("sog", "sum"), lb=("lb", "sum"), cto=("cto", "sum"), team=("team", "last"))
+    gg = T["goalie_games"]
+    gcur = gg[(gg.season == CURRENT_SEASON) & ~gg.playoffs]
+    gact = gcur.groupby("player").agg(gp=("game_id", "nunique"), sv=("sv", "sum"), ga=("ga", "sum"), sf=("sf", "sum"),
+                                      w=("win", "sum"))
+    sch = sim["schedule"]
+    missed = {int(k): float(v) for k, v in ov.get("season", {}).get("games", {}).items()}
+    rows, grows = [], []
+    for team in sim["teams"]:
+        left = int(((sch.home == team) | (sch.away == team)).sum())
+        xs = pd.concat([sch[sch.home == team].xg_home, sch[sch.away == team].xg_away])
+        team_xg = float(xs.mean()) if len(xs) else ctx.TR["env"]
+        S = sim["sides"][team]
+        dressed = list(S.runners.index)
+        ro = ctx._roster(ov)
+        extra = ro[(ro.team == team) & (ro.pos != "G")].player.dropna().astype(int)
+        ids = list(dict.fromkeys(dressed + [p for p in extra if p not in dressed]))
+        r = apply_player_overrides(ctx.runner_table(ids), ov.get("players", {}))
+        k_g = team_xg / max(r.loc[dressed].g.sum(), 1e-6)
+        out_ids = set(S.info.get("out", []))
+        for pid in ids:
+            p_dress = 1.0 if pid in dressed else (0.0 if pid in out_ids else 0.15)
+            n_left = max(left * p_dress - missed.get(pid, 0), 0)
+            x = r.loc[pid]
+            a0 = act.loc[pid] if pid in act.index else None
+            get = lambda c: float(a0[c]) if a0 is not None else 0.0
+            rows.append(dict(player=pid, Player=x["name"], Team=team, Pos=x.pos, gp=get("gp"), g=get("g"), a=get("a"),
+                             pts=get("pts"), sog=get("sog"), lb=get("lb"), cto=get("cto"), games_left=n_left,
+                             g_rate=x.g * k_g, a_rate=x.a * k_g, sog_rate=x.sog, lb_rate=x.lb, cto_rate=x.cto))
+        # goalies: starter takes the remaining starts unless overridden
+        g = S.goalie
+        if g is not None:
+            a0 = gact.loc[g] if g in gact.index else None
+            sv_rate = float(S.goalie_sv)
+            xga = float(np.mean([sim["XG"][sim["teams"].index(o), sim["teams"].index(team), 0] for o in sim["teams"] if o != team]))
+            n_left = max(left - missed.get(g, 0), 0)
+            sf = xga / max(1 - sv_rate, 0.05)
+            grows.append(dict(player=g, Player=ctx.names.get(g, "?"), Team=team, Pos="G",
+                              gp=float(a0.gp) if a0 is not None else 0, sv=float(a0.sv) if a0 is not None else 0,
+                              ga=float(a0.ga) if a0 is not None else 0, w=float(a0.w) if a0 is not None else 0,
+                              games_left=n_left, sv_rate=sv_rate, proj_sv=(float(a0.sv) if a0 is not None else 0) + n_left * (sf - xga),
+                              proj_ga=(float(a0.ga) if a0 is not None else 0) + n_left * xga))
+    d = pd.DataFrame(rows)
+    d["proj_gp"] = d.gp + d.games_left
+    for c in ["g", "a", "sog", "lb", "cto"]:
+        d[f"proj_{c}"] = d[c] + d[f"{c}_rate"] * d.games_left
+    d["proj_pts"] = d.proj_g + d.proj_a
+    return d.sort_values("proj_pts", ascending=False).reset_index(drop=True), pd.DataFrame(grows)
+
+
+# ------------------------------------------------------------------------------------------------ precompute
 def run(asof=None):
     T = load()
     asof = pd.Timestamp(asof or pd.Timestamp.now(tz="America/New_York").date())
@@ -179,75 +417,31 @@ def run(asof=None):
     ov = load_overrides()
     s = T["schedule"]
     up = s[(s.status != "COMP") & (s.date >= asof)].sort_values("date")
-    first_week = up[up.date <= up.date.min() + pd.Timedelta(days=10)] if len(up) else up
-    G, Pp, LUr = [], [], []
-    for r in first_week.itertuples():
-        g = ctx.game(r.home, r.away, ov)
-        sm = {k: v for k, v in g["summary"].items() if not k.endswith("_dist")}
-        G.append(dict(nll_id=r.nll_id, date=r.date, start_utc=r.start_utc, home=r.home, away=r.away, venue=r.venue, **sm,
-                      margin_dist=json.dumps({str(k): v for k, v in g["summary"]["margin_dist"].items()}),
-                      total_dist=json.dumps({str(k): v for k, v in g["summary"]["total_dist"].items()})))
-        Pp.append(g["props"].assign(nll_id=r.nll_id, date=r.date))
-        for t, lu in g["lineups"].items():
-            for p in lu["runners"]:
-                LUr.append(dict(nll_id=r.nll_id, team=t, player=p, role="runner", added=p in lu["filled"]))
-            LUr.append(dict(nll_id=r.nll_id, team=t, player=lu["goalie"], role="goalie", added=False))
-    stand, sg = season_sim(ctx)
-    T["_proj_schedule"] = sg
-    player_season(ctx).to_parquet(LAKE / "proj_player_season.parquet")
+    nxt = up[up.date <= up.date.min() + pd.Timedelta(days=10)] if len(up) else up
+    G, Pp = [], []
+    for r in nxt.itertuples():
+        g = ctx.game(r.home, r.away, ov, game_id=r.nll_id)
+        mk = g["markets"]
+        G.append(dict(nll_id=r.nll_id, date=r.date, start_utc=r.start_utc, home=r.home, away=r.away, venue=r.venue,
+                      xg_home=g["mu_h"], xg_away=g["mu_a"], p_home=mk["p_home"], p_ot=mk["p_ot"],
+                      exp_total=mk["exp_total"], exp_margin=mk["exp_margin"], total_line=mk["total"],
+                      p_over=mk["p_over"], spread=mk["spread"], fav_home=mk["fav_home"], p_fav_cover=mk["p_fav_cover"],
+                      home_goalie=g["lineups"][r.home]["goalie_name"], away_goalie=g["lineups"][r.away]["goalie_name"]))
+        P = g["players"].copy()
+        for c in [c for c in P.columns if c.endswith("_lad")]:
+            P[c] = P[c].map(lambda x: json.dumps(x) if isinstance(x, list) else None)
+        Pp.append(P.assign(nll_id=r.nll_id, date=r.date))
+    sim = season_sim(ctx, ov)
+    ps, gs = player_season(ctx, sim, ov)
+    pd.DataFrame(G).to_parquet(LAKE / "proj_games.parquet")
+    (pd.concat(Pp, ignore_index=True) if Pp else pd.DataFrame()).to_parquet(LAKE / "proj_props.parquet")
+    sim["table"].to_parquet(LAKE / "proj_standings.parquet")
+    sim["schedule"].to_parquet(LAKE / "proj_schedule.parquet")
+    ps.to_parquet(LAKE / "proj_player_season.parquet")
+    gs.to_parquet(LAKE / "proj_goalie_season.parquet")
     ctx.RR.assign(name=ctx.names.reindex(ctx.RR.index).to_numpy()).to_parquet(LAKE / "ratings_runners.parquet")
     ctx.GR.assign(name=ctx.names.reindex(ctx.GR.index).to_numpy()).to_parquet(LAKE / "ratings_goalies.parquet")
-    pd.DataFrame(G).to_parquet(LAKE / "proj_games.parquet")
-    pd.concat(Pp, ignore_index=True).to_parquet(LAKE / "proj_props.parquet")
-    pd.DataFrame(LUr).to_parquet(LAKE / "proj_lineups.parquet")
-    stand.to_parquet(LAKE / "proj_standings.parquet")
-    sg.to_parquet(LAKE / "proj_schedule.parquet")
-    return G, stand
-
-
-
-def player_season(ctx: Context, games_left: pd.DataFrame | None = None) -> pd.DataFrame:
-    """Season totals = actual so far + projected rest of season (rate x remaining team games x dress probability).
-    Dress probability: 1 if in the team's last lineup and not Out; 0.25 for rostered players outside it; 0 if Out."""
-    T = ctx.T
-    pg = T["player_games"]
-    cur = pg[(pg.season == CURRENT_SEASON) & ~pg.playoffs]
-    act = cur.groupby("player").agg(gp=("game_id", "nunique"), g=("g", "sum"), a=("a", "sum"), pts=("pts", "sum"),
-                                    sog=("sog", "sum"), lb=("lb", "sum"), team=("team", "last"))
-    s = T["schedule"]
-    s = s[(s.season == CURRENT_SEASON) & (s.phase == "REG") & (s.status != "COMP")]
-    left = {t: int(((s.home == t) | (s.away == t)).sum()) for t in set(s.home) | set(s.away)}
-    rows = []
-    stand = T.get("_standings")
-    for team in sorted(left):
-        lu = LU.project_lineup(team, ctx.asof, pg, T["goalie_games"], T["rosters"], ctx.RR, ctx.GR, T["injuries"])
-        ro = T["rosters"][(T["rosters"].team == team) & (T["rosters"].pos != "G")].player.dropna().astype(int)
-        ids = list(dict.fromkeys(lu["runners"] + list(ro)))
-        r = ctx.runner_table(ids)
-        # scale player goal rates so the lineup sums to the team's average expected goals in its remaining games
-        sch = T.get("_proj_schedule")
-        if sch is not None and len(sch):
-            xs = pd.concat([sch[sch.home == team].xg_home, sch[sch.away == team].xg_away])
-            team_xg = float(xs.mean()) if len(xs) else ctx.TR["env"]
-        else:
-            team_xg = ctx.TR["env"]
-        dressed = r.loc[[p for p in lu["runners"] if p in r.index]]
-        k_g = team_xg / max(dressed.g.sum(), 1e-6)
-        for pid in ids:
-            p_dress = 1.0 if pid in lu["runners"] else (0.0 if pid in lu["out"] else 0.25)
-            n = left[team] * p_dress
-            x = r.loc[pid]
-            a0 = act.loc[pid] if pid in act.index else None
-            rows.append(dict(player=pid, name=x["name"], team=team, pos=x.pos, gp_now=int(a0.gp) if a0 is not None else 0,
-                             g_now=int(a0.g) if a0 is not None else 0, a_now=int(a0.a) if a0 is not None else 0,
-                             pts_now=int(a0.pts) if a0 is not None else 0, games_left=n,
-                             g_rate=x.g * k_g, a_rate=x.a * k_g, sog_rate=x.sog, lb_rate=x.lb))
-    d = pd.DataFrame(rows)
-    d["proj_gp"] = d.gp_now + d.games_left
-    d["proj_g"] = d.g_now + d.g_rate * d.games_left
-    d["proj_a"] = d.a_now + d.a_rate * d.games_left
-    d["proj_pts"] = d.proj_g + d.proj_a
-    return d.sort_values("proj_pts", ascending=False)
+    return G, sim["table"]
 
 
 if __name__ == "__main__":

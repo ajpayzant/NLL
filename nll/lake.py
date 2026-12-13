@@ -79,7 +79,21 @@ def history(dump) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFram
     players = pd.DataFrame(dict(player=pl.id, name=pl.name, pos_ns=pos, birthdate=pl.birthdate, shoots=pl.shoots,
                                 height_in=pl.height_in, weight=pl.weight, draft_year=pl.draft_year,
                                 draft_number=pl.draft_number, active=pl.active))
-    return games, pg, gg, players
+    # goal-by-goal + penalties (scorer ids in the dump are player-season ids -> map to root ids)
+    ps2root = dict(zip(gs.player_id, gs.root_player_id))
+    team_of = dict(zip(zip(gs.game_id, gs.root_player_id), gs.team_id.map(TEAM_CODE)))
+    gl = dump["goals"]
+    gl = gl[gl.game_id.isin(games.game_id)].copy()
+    for c in ["scorer", "assist1", "assist2"]:
+        gl[c] = gl[c].map(ps2root)
+    goals = pd.DataFrame(dict(game_id=gl.game_id, q=gl.quarter, time=gl.tm, sec=gl.seconds, scorer=gl.scorer,
+                              a1=gl.assist1, a2=gl.assist2, pp=gl.pp, sh=gl.sh, en=gl.en, gw=gl.gw))
+    goals["team"] = [team_of.get((g, p)) for g, p in zip(goals.game_id, goals.scorer)]
+    pn = dump["penalties"]
+    pn = pn[pn.game_id.isin(games.game_id)]
+    pens = pd.DataFrame(dict(game_id=pn.game_id, q=pn.quarter, time=pn.tm, player=pn.player_id.map(ps2root),
+                             team=pn.team_id.map(TEAM_CODE), minutes=pn.length, severity=pn.severity, type=pn.type))
+    return games, pg, gg, players, goals, pens
 
 
 # ------------------------------------------------------------------------------------------------ nll.com
@@ -136,7 +150,7 @@ def build(refresh_dump: bool = True, scrape_live: bool = True, verbose: bool = T
     log = (lambda *a: print(*a, flush=True)) if verbose else (lambda *a: None)
     dump = S.nllstats_dump(refresh=refresh_dump)
     log("nllstats dump", dump.get("_stamp"))
-    games, pg, gg, players = history(dump)
+    games, pg, gg, players, goals, pens = history(dump)
 
     # official schedule: last 4 seasons (codes, ids, playoff rounds) + current season incl. upcoming games
     sched = []
@@ -244,6 +258,29 @@ def build(refresh_dump: bool = True, scrape_live: bool = True, verbose: bool = T
     gg = gg.merge(games[["game_id", "season", "date", "playoffs"]], on="game_id")
     pg = pg.merge(players[["player", "pos"]], on="player", how="left")
     games = games.sort_values(["date", "game_id"]).reset_index(drop=True)
+    # nll.com-only games: goals from the parsed scoring summary
+    extra_goals = []
+    for r in add_g:
+        p_ = NLLCOM / f"{r['nll_id']}.json"
+        if p_.exists():
+            b = json.loads(p_.read_text(encoding="utf8"))
+            side_team = {"home": r["home"], "away": r["away"]}
+            for x in b["goals"]:
+                qn = {"First Quarter": 1, "Second Quarter": 2, "Third Quarter": 3, "Fourth Quarter": 4}.get(x["q"], 5)
+                extra_goals.append(dict(game_id=r["game_id"], q=qn, time=x["time"], scorer=pid_to_player(x["scorer"], mp) if x["scorer"] else None,
+                                        a1=pid_to_player(x["a1"], mp) if x["a1"] else None, a2=pid_to_player(x["a2"], mp) if x["a2"] else None,
+                                        pp="PP" in x["tags"], sh="SH" in x["tags"], en="EN" in x["tags"], gw=False,
+                                        team=side_team.get(x["team"])))
+    if extra_goals:
+        goals = pd.concat([goals, pd.DataFrame(extra_goals)], ignore_index=True)
+    goals.to_parquet(LAKE / "goals.parquet")
+    pens.to_parquet(LAKE / "penalties.parquet")
+    # photos for players page
+    photo = ro.dropna(subset=["photo"]).drop_duplicates("player").set_index("player").photo
+    players["photo"] = players.player.map(photo)
+    players["num"] = players.player.map(ro.drop_duplicates("player").set_index("player").num)
+    players["height"] = players.player.map(ro.drop_duplicates("player").set_index("player").height)
+    players["team_now"] = players.player.map(ro.drop_duplicates("player").set_index("player").team)
     sched.to_parquet(LAKE / "schedule.parquet")
     games.to_parquet(LAKE / "games.parquet")
     pg.to_parquet(LAKE / "player_games.parquet")

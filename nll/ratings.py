@@ -38,7 +38,7 @@ def _w(dates: pd.Series, asof: pd.Timestamp, half: float) -> np.ndarray:
 
 def position_priors(pg: pd.DataFrame) -> pd.DataFrame:
     """Per-game averages by position over regulars (10+ games in a season), recent 5 seasons."""
-    x = pg[pg.season >= pg.season.max() - 5]
+    x = pg[(pg.season >= pg.season.max() - 5) & (pg.pos != "G")]
     gp = x.groupby(["player", "season"]).game_id.transform("size")
     x = x[gp >= 10]
     pri = x.groupby("pos")[RUNNER_STATS].mean()
@@ -48,7 +48,7 @@ def position_priors(pg: pd.DataFrame) -> pd.DataFrame:
 
 def runners(pg: pd.DataFrame, asof, P: Params, pri: pd.DataFrame | None = None) -> pd.DataFrame:
     asof = pd.Timestamp(asof)
-    h = pg[(pg.date < asof) & (pg.date >= asof - pd.Timedelta(days=P.window_days))]
+    h = pg[(pg.date < asof) & (pg.date >= asof - pd.Timedelta(days=P.window_days)) & (pg.pos != "G")]
     if pri is None:
         pri = position_priors(pg[pg.date < asof])
     w = _w(h.date, asof, P.half_life)

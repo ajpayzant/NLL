@@ -17,11 +17,26 @@ Built from public data only.
 | `nll/lineups.py` | Projected lineups (last lineup, injury report, roster refill, overrides) |
 | `nll/project.py` | Upcoming games, props, season simulation, player season totals |
 | `nll/backtest.py`, `nll/fit.py` | Walk-forward features and model fit (`data/lake/model_coef.json`, `params.json`) |
-| `nll/refresh.py` | One full refresh: lake, grading, projections, pre-game freeze |
-| `app/` | Streamlit app |
+| `nll/retro.py` | Per-game projections for finished games (players who dressed / projected lineup), feeds Results and History |
+| `nll/store.py` | User overrides: GitHub gist on Streamlit Cloud (`gist_id`, `github_token` secrets) or a local file |
+| `nll/refresh.py` | One full refresh: lake, grading, retro for new finals, projections, pre-game freeze |
+| `app/nll_app.py` | Streamlit app (pages + navigation); `app/core.py` shared state/pickers/tables; `app/ui.py` design system (shared with the PLL tools) |
 
 ## Data
 - **History:** nllstats.com database (2006 onwards).
 - **Recent games:** official nll.com box scores (parsed into `data/nllcom/`).
 - **Lineup inputs:** current rosters and the weekly NLL injury report.
 - **Frozen projections:** projections are frozen before each game in `data/prematch/` for grading.
+
+## App pages
+- **Today:** Slate (board cards), Game (lines, players, goalies, chart, projected vs actual, box score, matchup history, lineup editor), Props, Lineups, Player, Trends
+- **Season:** Standings (playoff odds), Playoffs (bracket odds), Player totals, Teams (depth chart, roster & ratings, schedule, stats, season overrides)
+- **League:** Results (every finished game with its pre-game projection and box score), Leaders, Team stats
+- **Research:** History (frozen live record + backtest, prop calibration), How it works
+
+## Overrides (input ratings, real units)
+Per game: scratch/add players, goalie and save %, player shot/shooting/assist/LB/CTO/TO/PIM rates, team attack/defence goals.
+Season: team strength, roster moves, games missed. Stored in a gist on Streamlit Cloud so every visitor sees the same set.
+
+## Streamlit Cloud
+Main file `app/nll_app.py`, Python 3.12. Optional secrets for shared overrides: `gist_id`, `github_token` (gist scope).

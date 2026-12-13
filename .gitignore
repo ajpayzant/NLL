@@ -2,7 +2,7 @@ __pycache__/
 *.pyc
 data/raw/
 data/cache/
-data/lake/
 .streamlit/secrets.toml
 *.log
 .venv/
+data/overrides/
