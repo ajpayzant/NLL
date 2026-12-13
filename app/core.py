@@ -25,15 +25,9 @@ from nll.paths import CURRENT_SEASON, LAKE  # noqa: E402
 
 PROJ, ACT, MUTED = "#2a78d6", "#eb6834", "#8a8984"
 N_SIMS = 10000
-TEAM_NAME = {"BUF": "Buffalo Bandits", "CGY": "Calgary Roughnecks", "COL": "Colorado Mammoth", "GA": "Georgia Swarm",
-             "HFX": "Halifax Thunderbirds", "LV": "Las Vegas Desert Dogs", "OSH": "Oshawa FireWolves",
-             "ROC": "Rochester Knighthawks", "SD": "San Diego Seals", "SSK": "Saskatchewan Rush", "TOR": "Toronto Rock",
-             "VAN": "Vancouver Warriors", "PHI": "Philadelphia Wings", "OTT": "Ottawa Black Bears", "ALB": "Albany FireWolves",
-             "PCL": "Panther City", "NY": "New York Riptide", "NE": "New England Black Wolves"}
+from nll.brand import COLOR, LOGO, LEAGUE_LOGO, TEAM_NAME, logo, team_chip  # noqa: E402,F401
 SHORT_NAME = {k: v.split()[-1] if k not in ("LV", "PCL", "NY", "NE") else {"LV": "Desert Dogs", "PCL": "Panther City",
               "NY": "Riptide", "NE": "Black Wolves"}[k] for k, v in TEAM_NAME.items()}
-COLOR = {"BUF": "#F26522", "CGY": "#C8102E", "COL": "#7B2D3B", "GA": "#B3995D", "HFX": "#0A2240", "LV": "#8E7740",
-         "OSH": "#D1202F", "ROC": "#5B2C83", "SD": "#00A6A6", "SSK": "#00843D", "TOR": "#00205B", "VAN": "#1B365D"}
 POS_ORDER = {"F": 0, "T": 1, "D": 2, "G": 3}
 LONG_POS = {"F": "Forward", "T": "Transition", "D": "Defence", "G": "Goalie"}
 POS_HELP = "F forward · T transition · D defence · G goalie"
@@ -60,6 +54,27 @@ ID_COLS = ["Team", "Pos", "Player"]
 
 def setup():
     ui.setup()
+    try:
+        st.logo(LEAGUE_LOGO, size="large", link="https://www.nll.com")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+LOGO_COL = st.column_config.ImageColumn("", width=36, help="Team", pinned=True)
+
+
+def matchup_banner(away: str, home: str, pr: dict, row=None) -> str:
+    """Logo-vs-logo strip above the game board: logos, names, projected (or final) score."""
+    fin = row is not None and bool(getattr(row, "final", False))
+    sa = f"{int(row.ag)}" if fin else f"{pr['mu_a']:.1f}"
+    sh = f"{int(row.hg)}" if fin else f"{pr['mu_h']:.1f}"
+    lab = "Final" if fin else "Projected"
+
+    def side(t, sc, right):
+        nm = f"<div class='mbn'>{esc(team_name(t))}</div>"
+        return (f"<div class='mbs{' r' if right else ''}'>{'' if right else logo(t, 54)}<div>{nm}</div>"
+                f"<div class='mbsc'>{sc}</div>{logo(t, 54) if right else ''}</div>")
+    return (f"<div class='mb'>{side(away, sa, False)}<div class='mbv'>{lab}<br>@</div>{side(home, sh, True)}</div>")
 
 
 def esc(x) -> str:
@@ -343,6 +358,9 @@ def show(t: pd.DataFrame, view: str | None = None, height="auto", key=None):
     cfg["Team"] = st.column_config.TextColumn("Team", width=50, pinned=True)
     cfg["Pos"] = st.column_config.TextColumn("Pos", width=44, pinned=True, help=POS_HELP)
     cfg["Player"] = st.column_config.TextColumn("Player", width=170, pinned=True)
+    if "Team" in t:
+        t.insert(0, " ", t.Team.map(LOGO))
+        cfg[" "] = st.column_config.ImageColumn(" ", width=32, pinned=True)
     st.dataframe(t, hide_index=True, column_config=cfg, width="stretch", height=height, key=key)
 
 
@@ -365,6 +383,12 @@ BOARD_CSS = """<style>
 .gb td.fav{background:var(--tint)}
 .gb .o{font-weight:700;font-size:15px}.gb .p{font-size:11px;color:var(--ink2)}
 .gb .tm{font-weight:700;font-size:15px}.gb .xg{font-size:11px;color:var(--ink2)}
+.mb{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:14px;margin:4px 0 12px;
+ padding:12px 18px;border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.mbs{display:flex;align-items:center;gap:12px}.mbs.r{justify-content:flex-end;text-align:right}
+.mbn{font-weight:700;font-size:1.05rem}.mbsc{font-size:1.9rem;font-weight:800;margin:0 8px;font-variant-numeric:tabular-nums}
+.mbv{color:var(--muted);font-size:.75rem;text-align:center;text-transform:uppercase;letter-spacing:.06em}
+.gb td.t img,.gb td.t span[title]{margin-right:6px}
 .gb .dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:middle}
 .gb.sm{padding:8px 9px 6px}.gb.sm .o,.gb.sm .tm{font-size:13px}.gb.sm td{padding:3px 4px}
 .gb .ttl{font-size:12px;font-weight:600;color:var(--ink2);margin-bottom:2px;display:flex;justify-content:space-between}
@@ -388,7 +412,7 @@ def board_html(pr: dict, small: bool = False, title: str = "", right: str = "") 
         spr = _cell(f"-{mk['spread']:g}", mk["p_fav_cover"]) if fav else _cell(f"+{mk['spread']:g}", 1 - mk["p_fav_cover"])
         tot = _cell(f"o{mk['total']:g}", mk["p_over"]) if side == "away" else _cell(f"u{mk['total']:g}", 1 - mk["p_over"])
         gk = lu.get(team, {}).get("goalie_name")
-        rows += (f"<tr><td class='t'><span class='dot' style='background:{COLOR.get(team, '#888')}'></span>"
+        rows += (f"<tr><td class='t'>{logo(team, 26 if not small else 20)} "
                  f"<span class='tm'>{esc(team_name(team))}</span> <span class='xg'>{mu:.1f} proj</span>"
                  f"{f'<div class=gk>G {esc(gk)}</div>' if gk and not small else ''}</td>{_cell('', pw)}{spr}{tot}</tr>")
     bar = (f"<div class='bar'><span style='width:{pa:.1%};background:{COLOR.get(pr['away'], ACT)}'></span>"
@@ -403,7 +427,7 @@ def board_html(pr: dict, small: bool = False, title: str = "", right: str = "") 
 def alt_lines(pr: dict):
     mk = pr["markets"]
     fav, dog = (pr["home"], pr["away"]) if mk["fav_home"] else (pr["away"], pr["home"])
-    c1, c2, c3 = st.columns(3)
+    c1, c2, c3 = ui.flow(3, 300, key="altlines")
     t = pd.DataFrame([{"Total": f"{k:g}", "Over": p, "Under": 1 - p} for k, p in mk["alt_tot"].items() if k > 0])
     s = pd.DataFrame([{"Spread": f"{fav} -{k:g} / {dog} +{k:g}", f"{fav} covers": p, f"{dog} covers": 1 - p}
                       for k, p in mk["alt_spr"].items()])

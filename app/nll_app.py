@@ -24,6 +24,7 @@ import core as C  # noqa: E402
 import ui  # noqa: E402
 from core import (ACT, COLOR, LONG, LONG_POS, MUTED, PROJ, SHORT, american, esc, fresh, ge, odds_mode,  # noqa: E402
                   pct_cols, team_name)
+from core import LOGO_COL  # noqa: E402
 
 C.setup()
 
@@ -58,7 +59,7 @@ def page_slate():
         right = f"Final {int(r.ag)}–{int(r.hg)}" if r.final else ""
         cards.append((int(r.nll_id), C.board_html(pr, small=True, title=t, right=right)))
     for i in range(0, len(cards), 2):
-        cols = st.columns(2)
+        cols = ui.flow(2, 520, key=f"slate{i}")
         for c, (gid, h) in zip(cols, cards[i:i + 2]):
             with c:
                 st.html(ui.CSS + C.BOARD_CSS + h)
@@ -119,7 +120,8 @@ def team_panel(team: str, pr: dict, side: str):
     lu = pr["lineups"][team]
     p = pr["players"]
     tp = p[p.Team == team]
-    st.markdown(f"#### {esc(team_name(team))}")
+    st.html(f"<div style='display:flex;align-items:center;gap:10px;font-size:1.35rem;font-weight:700;margin:4px 0 2px'>"
+            f"{C.logo(team, 34)}{esc(team_name(team))}</div>")
     pills = ui.pill(C.LINEUP_SOURCE.get(lu["source"], lu["source"]), "amber" if lu["source"] == "override" else "grey")
     pills += ui.pill(f"G {lu['goalie_name']} · {lu['goalie_sv']:.3f}")
     if lu.get("att_adj") or lu.get("def_adj"):
@@ -162,10 +164,10 @@ def page_game():
     if row is not None and isinstance(row.venue, str):
         sub += f" · {row.venue}"
     ui.header(f"{team_name(away)} @ {team_name(home)}", kicker="Game", sub=esc(sub), meta=fresh())
-    st.html(ui.CSS + C.BOARD_CSS + C.board_html(pr))
+    st.html(ui.CSS + C.BOARD_CSS + C.matchup_banner(away, home, pr, row) + C.board_html(pr))
     with st.expander("Alternate totals, spreads and team totals"):
         C.alt_lines(pr)
-    left, right = st.columns(2, gap="large")
+    left, right = ui.flow(2, 380, gap="large", key="gpanels")
     with left:
         team_panel(away, pr, "away")
     with right:
@@ -260,10 +262,11 @@ def box_score(game_id, home, away):
         qt = q.T
         qt["Total"] = qt.sum(axis=1)
         st.dataframe(qt.reset_index(names="Team"), hide_index=True)
-    c1, c2 = st.columns(2)
+    c1, c2 = ui.flow(2, 520, key=f"box{game_id}")
     for col, t in ((c1, away), (c2, home)):
         with col:
-            st.markdown(f"##### {team_name(t)}")
+            st.html(f"<div style='display:flex;align-items:center;gap:8px;font-weight:700;font-size:1.1rem'>"
+                    f"{C.logo(t, 26)}{esc(team_name(t))}</div>")
             b = box[box.team == t].copy()
             b["Player"] = b.player.map(nm)
             b = b.sort_values(["pts", "g"], ascending=False)
@@ -604,7 +607,8 @@ def page_player():
         rr = c.RR.loc[pid] if pid in c.RR.index else None
         if rr is not None:
             tiles.append(("Model pts/G", f"{rr.pts:.2f}", f"{rr.g:.2f} G · {rr.a:.2f} A"))
-    ui.player_header(me["name"], " · ".join(b for b in bits if b), me.photo if isinstance(me.photo, str) else None, tiles)
+    ui.player_header(me["name"], " · ".join(b for b in bits if b), me.photo if isinstance(me.photo, str) else None, tiles,
+                     badge=C.logo(me.team_now, 18) if isinstance(me.get("team_now"), str) else "")
 
     if row is not None:
         st.markdown("#### Matchup projection")
@@ -623,10 +627,15 @@ def page_player():
                 last10 = hb[s].tail(10).mean() if len(hb) else np.nan
                 k[i].metric(LONG[s], f"{row[s]:.2f}", delta=f"{row[s] - last10:+.2f} vs last 10" if pd.notna(last10) else None,
                             delta_color="off")
-            lt = pd.DataFrame([{f"{SHORT[s]} {k}+": ge(row[f'{s}_lad'], k) for s, ks in
-                                {"pts": (3, 4, 5, 6, 7), "g": (1, 2, 3, 4), "a": (2, 3, 4), "sog": (4, 6, 8, 10)}.items() for k in ks}])
-        lt, cfg = pct_cols(lt, list(lt.columns))
-        st.dataframe(lt, hide_index=True, width="stretch", column_config=cfg)
+            rungs = {"pts": (3, 5, 7, 9), "g": (1, 2, 3, 4), "a": (2, 3, 4, 6), "sog": (4, 6, 8, 10)}
+            lt = None
+            for col, (s_, ks) in zip(ui.flow(4, 200, key="pladder"), rungs.items()):
+                t_ = pd.DataFrame({LONG[s_]: [f"{k}+ (o{k - .5:g})" for k in ks], "Chance": [ge(row[f"{s_}_lad"], k) for k in ks]})
+                t_, cfg_ = pct_cols(t_, ["Chance"])
+                col.dataframe(t_, hide_index=True, width="stretch", column_config=cfg_, height=ui.fit_height(len(t_)))
+        if lt is not None:
+            lt, cfg = pct_cols(lt, list(lt.columns))
+            st.dataframe(lt, hide_index=True, width="stretch", column_config=cfg)
 
     stats = ["sv", "ga", "sf"] if goalie else ["pts", "g", "a", "sog", "lb", "cto", "to", "pim"]
     t1, t2, t3, t4 = st.tabs(["Game log", "Season by season", "Chart", "Splits"])
@@ -833,7 +842,7 @@ def page_standings():
     st.caption("Ranked by projected wins, then goal difference (the simulation's tiebreak; the NLL uses head-to-head first). "
                "80% range = wins in 8 of 10 simulated seasons. Each simulated season draws a team-strength shock, because "
                "strength forecasts are only loosely right; that keeps the odds honest.")
-    left, right = st.columns(2, gap="large")
+    left, right = ui.flow(2, 420, gap="large", key="stcharts")
     order = T.team.map(team_name).tolist()
     with left:
         wd = sim["wins_dist"].reset_index(names="Wins").melt("Wins", var_name="team", value_name="p")
@@ -919,7 +928,7 @@ def page_season_players():
     if search:
         x = x[x.Player.str.contains(search, case=False, na=False)]
     if view == "League leaders":
-        cols = st.columns(3)
+        cols = ui.flow(3, 300, key="sleaders")
         for col, (s, lab) in zip(cols * 2, [("proj_pts", "Points"), ("proj_g", "Goals"), ("proj_a", "Assists"),
                                             ("proj_sog", "Shots on goal"), ("proj_lb", "Loose balls"), ("proj_cto", "Caused turnovers")]):
             with col:
@@ -996,7 +1005,10 @@ def page_teams():
     ov = json.loads(json.dumps(C.overrides()))
     sov = ov.setdefault("season", {})
     r = T.loc[team]
-    st.html(ui.CSS + TEAM_CSS + f"""<div class="sov-row">
+    st.html(ui.CSS + TEAM_CSS + f"""<div class="tbanner" style="border-left:6px solid {COLOR.get(team, '#888')}">
+      {C.logo(team, 64)}<div><div class="tbn">{esc(team_name(team))}</div>
+      <div class="tbs">League rank by projected wins: {int((T.proj_w > r.proj_w).sum()) + 1} of {len(T)}</div></div></div>
+      <div class="sov-row">
       <div class="sov-k" style="border-top:4px solid {COLOR.get(team, '#888')}"><div class="l">Record</div><div class="v">{int(r.w)}-{int(r.l)}</div>
         <div class="d">projected {r.proj_w:.1f}-{r.proj_l:.1f} · {r.w_p10:.0f}–{r.w_p90:.0f} wins in 8 of 10</div></div>
       <div class="sov-k"><div class="l">Team rating</div><div class="v {'up' if r.rating > 0 else 'dn'}">{r.rating:+.2f}</div>
@@ -1011,7 +1023,7 @@ def page_teams():
         rr = C.PJ.apply_player_overrides(c.runner_table(lu["runners"]), ov.get("players", {}))
         rr = rr.assign(_o=rr.pos.map(C.POS_ORDER)).sort_values(["_o", "pts"], ascending=[True, False])
         sp = ps[ps.Team == team].set_index("player")
-        cols = st.columns(3)
+        cols = ui.flow(3, 300, key="depth")
         for col, pos in zip(cols, ["F", "T", "D"]):
             with col:
                 x = rr[rr.pos == pos]
@@ -1104,6 +1116,9 @@ def sim_goalie(team):
 
 
 TEAM_CSS = """<style>
+.tbanner{display:flex;align-items:center;gap:16px;padding:10px 16px;margin:2px 0 10px;border:1px solid var(--line);
+ border-radius:12px;background:var(--card)}
+.tbn{font-size:1.45rem;font-weight:800}.tbs{color:var(--muted);font-size:.85rem}
 .sov-row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:6px 0 14px}
 @media (max-width:900px){.sov-row{grid-template-columns:repeat(2,1fr)}}
 .sov-k{border:1px solid var(--line);border-radius:10px;padding:10px 14px;background:var(--card)}
@@ -1213,7 +1228,7 @@ def page_leaders():
             a[col] = (a[col] / a.GP).round(2)
     tab1, tab2, tab3 = st.tabs(["Leaders", "All players", "Goalies"])
     with tab1:
-        cols = st.columns(3)
+        cols = ui.flow(3, 300, key="lleaders")
         for i, (col_, lab) in enumerate([("PTS", "Points"), ("G", "Goals"), ("A", "Assists"), ("SOG", "Shots on goal"),
                                          ("LB", "Loose balls"), ("CTO", "Caused turnovers")]):
             with cols[i % 3]:
@@ -1249,13 +1264,13 @@ def page_team_stats():
     if ts.empty:
         st.info("No games.")
         return
-    out = ts.assign(Team=ts.team.map(team_name)).rename(columns={"GF_G": "GF/G", "GA_G": "GA/G", "SOG_G": "SOG/G", "SA_G": "SA/G",
+    out = ts.assign(Team=ts.team.map(team_name), **{"": ts.team.map(C.LOGO)}).rename(columns={"GF_G": "GF/G", "GA_G": "GA/G", "SOG_G": "SOG/G", "SA_G": "SA/G",
                                                                "Sh": "Sh%", "SvPct": "SV%", "LB_G": "LB/G", "TO_G": "TO/G",
                                                                "CTO_G": "CTO/G", "PIM_G": "PIM/G", "FO": "FO%"})
-    cols = ["Team", "GP", "W", "L", "OTL", "Home", "Away", "GF", "GA", "GD", "GF/G", "GA/G", "SOG/G", "SA/G", "Sh%", "SV%",
+    cols = ["", "Team", "GP", "W", "L", "OTL", "Home", "Away", "GF", "GA", "GD", "GF/G", "GA/G", "SOG/G", "SA/G", "Sh%", "SV%",
             "LB/G", "TO/G", "CTO/G", "PIM/G", "PPG", "PPGA"]
     st.dataframe(out[cols], hide_index=True, width="stretch", height=ui.fit_height(len(out)), column_config={
-        "Team": st.column_config.TextColumn(pinned=True, width=170), "GD": st.column_config.NumberColumn(format="%+d"),
+        "Team": st.column_config.TextColumn(pinned=True, width=170), "": LOGO_COL, "GD": st.column_config.NumberColumn(format="%+d"),
         **{c: st.column_config.NumberColumn(format="%.2f") for c in ["GF/G", "GA/G"]},
         **{c: st.column_config.NumberColumn(format="%.1f") for c in ["SOG/G", "SA/G", "Sh%", "LB/G", "TO/G", "CTO/G", "PIM/G"]},
         "SV%": st.column_config.NumberColumn(format="%.3f")})
@@ -1303,7 +1318,8 @@ def page_results():
         b.metric("Winner picked", f"{((y.p_home > .5) == (hw == 1)).mean():.0%}")
         c.metric("Win-prob score", f"{((y.p_home - hw) ** 2).mean():.3f}", help="Brier score: 0.250 = coin flip; lower is better")
         d.metric("Avg miss on total", f"{((y.hg + y.ag) - y.et).abs().mean():.1f} goals")
-    out = pd.DataFrame({"Date": x.date.dt.strftime("%a %b %d").to_numpy(), "Game": (x.away + " @ " + x.home).to_numpy(),
+    out = pd.DataFrame({"Date": x.date.dt.strftime("%a %b %d").to_numpy(), "A": x.away.map(C.LOGO).to_numpy(),
+                        "H": x.home.map(C.LOGO).to_numpy(), "Game": (x.away + " @ " + x.home).to_numpy(),
                         "Final": (x.ag.astype(int).astype(str) + " – " + x.hg.astype(int).astype(str)).to_numpy()
                                  + np.where(x.ot, " OT", ""),
                         "Round": np.where(x.playoffs, x["round"].fillna("PO"), "")}, index=x.game_id.to_numpy())
@@ -1317,6 +1333,10 @@ def page_results():
         out["Goalies"] = [f"{r.away_goalie[i]} / {r.home_goalie[i]}" if i in r.index else "" for i in x.game_id]
     out, cfg = pct_cols(out, [c for c in ["Home win %"] if c in out])
     cfg["Proj total"] = st.column_config.NumberColumn(format="%.1f")
+    if not x.playoffs.any():
+        out = out.drop(columns="Round")
+    cfg["A"] = st.column_config.ImageColumn("", width=32, help="Away")
+    cfg["H"] = st.column_config.ImageColumn("", width=32, help="Home")
     ev = st.dataframe(out, hide_index=True, width="stretch", height=min(700, ui.fit_height(len(out))), column_config=cfg,
                       on_select="rerun", selection_mode="single-row", key=f"rs_tbl_{yr}")
     st.caption("Select a row to see its box score and projected vs actual. Projections before this season use today's model "
