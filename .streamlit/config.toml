@@ -1,0 +1,6 @@
+[theme]
+base = "dark"
+primaryColor = "#3B7BFF"
+
+[server]
+headless = true
