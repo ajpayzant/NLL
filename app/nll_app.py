@@ -449,9 +449,9 @@ def lineup_editor(day: str, row, team: str, pr: dict, compact: bool = False):
     with tab_t:
         with st.form(f"t_form_{team}_{day}", border=False):
             a1, a2 = st.columns(2)
-            att = a1.number_input("Attack (goals for, per game)", -4.0, 4.0, float(tov.get("att", 0.0)), 0.1, format="%+.1f")
+            att = a1.number_input("Attack (goals for, per game)", -4.0, 4.0, float(tov.get("att", 0.0)), 0.1, format="%.1f")
             dfn = a2.number_input("Defence (goals allowed, per game; negative = better)", -4.0, 4.0, float(tov.get("def", 0.0)),
-                                  0.1, format="%+.1f")
+                                  0.1, format="%.1f")
             go = st.form_submit_button("Save team adjustments", type="primary", icon=":material/save:")
         if go:
             tov["att"], tov["def"] = att, dfn
@@ -775,7 +775,7 @@ def page_trends():
 
 
 # ================================================================ SEASON
-@st.cache_data(max_entries=8, show_spinner="Simulating the rest of the season (5,000 runs)…")
+@st.cache_data(max_entries=8, show_spinner="Simulating the rest of the season (10,000 runs)…")
 def _season(date: str, ovk: str, v: str):
     c, lock = C._ctx(date, v)
     with lock:
@@ -816,7 +816,7 @@ def season_metrics(T: pd.DataFrame):
 
 
 def page_standings():
-    season_header("Standings", "Current record plus 5,000 simulations of the remaining schedule with current lineups. "
+    season_header("Standings", "Current record plus 10,000 simulations of the remaining schedule with current lineups. "
                                "Top 8 make the playoffs.")
     C.odds_toggle()
     C.sidebar_status()
@@ -1040,6 +1040,12 @@ def page_teams():
                    f"goalie {c.names.get(lu['goalie'], '?')}. Change single games on Lineups; season moves under Season overrides.")
         if lu.get("injuries"):
             st.caption("Injury report: " + "; ".join(f"{i['player']} ({i['status']})" for i in lu["injuries"]))
+        rs = reserve_list(team)
+        if len(rs):
+            on = set(k for k, v in sov.get("activate", {}).items() if v == team)
+            st.caption("Rights held, not on the active roster: " + "; ".join(
+                f"{n} ({l}{', activated' if str(int(p)) in on else ''})" for n, l, p in zip(rs.name, rs.list, rs.player))
+                + ". Activate them under Season overrides.")
     with tabs[1]:
         ro = c._roster(ov)
         ro = ro[ro.team == team]
@@ -1135,12 +1141,13 @@ def season_overrides(team, c, ov, sov):
     with st.form(f"sov_team_{team}", border=True):
         st.markdown("**Team strength** (goals per game vs an average team)")
         a1, a2 = st.columns(2)
-        att = a1.number_input("Attack", -4.0, 4.0, float(tadj.get("att", 0.0)), 0.1, format="%+.1f")
-        dfn = a2.number_input("Defence (negative = allows fewer)", -4.0, 4.0, float(tadj.get("def", 0.0)), 0.1, format="%+.1f")
+        att = a1.number_input("Attack", -4.0, 4.0, float(tadj.get("att", 0.0)), 0.1, format="%.1f")
+        dfn = a2.number_input("Defence (negative = allows fewer)", -4.0, 4.0, float(tadj.get("def", 0.0)), 0.1, format="%.1f")
         if st.form_submit_button("Save team strength", type="primary", icon=":material/save:"):
             tadj["att"], tadj["def"] = att, dfn
             C.save_overrides(ov, f"{team} season strength saved")
             st.rerun()
+    reserve_editor(team, c, ov, sov)
     idx = _player_index(C.ver())
     moves = sov.setdefault("moves", {})
     with st.form(f"sov_move_{team}", border=True):
@@ -1186,6 +1193,54 @@ def season_overrides(team, c, ov, sov):
         ov["season"] = {}
         C.save_overrides(ov, "Season overrides cleared")
         st.rerun()
+
+
+def reserve_list(team) -> pd.DataFrame:
+    rs = C.tables().get("roster_status")
+    if rs is None or rs.empty:
+        return pd.DataFrame()
+    return rs[rs.team == team].sort_values(["list", "name"])
+
+
+def reserve_editor(team, c, ov, sov):
+    """Players whose rights the team holds but who aren't on the active roster (hold outs, protected, suspended).
+    Ticking Active puts them in the projected lineup for the rest of the season (replacing the lowest-rated
+    runner at their position) and into the season totals."""
+    rs = reserve_list(team)
+    if rs.empty:
+        return
+    act = sov.setdefault("activate", {})
+    pos_ov = sov.setdefault("pos", {})
+    ids = [int(p) for p in rs.player]
+    df = pd.DataFrame({"Player": rs.name.to_numpy(), "List": rs.list.to_numpy(),
+                       "Since": pd.to_datetime(rs.date).dt.strftime("%b %d").to_numpy(),
+                       "NLL games": [int(c.RR.gp.get(p, 0) or 0) if p in c.RR.index else 0 for p in ids],
+                       "Pos": [pos_ov.get(str(p)) or (c.pos.get(p) if isinstance(c.pos.get(p), str) else "F") for p in ids],
+                       "Active": [act.get(str(p)) == team for p in ids]}, index=ids)
+    with st.form(f"sov_reserve_{team}", border=True):
+        st.markdown(f"**Reserve lists: rights held by {team_name(team)}, not on the active roster**")
+        st.caption("From the official NLL transactions log. Tick **Active** if you expect a player back this season: "
+                   "he goes into the projected lineup (replacing the lowest-rated runner at his position) and the season "
+                   "totals. Players with no NLL games start at the position's newcomer rating; set the position.")
+        ed = st.data_editor(df, hide_index=True, width="stretch", key=f"rs_{team}", disabled=["Player", "List", "Since", "NLL games"],
+                            column_config={"Pos": st.column_config.SelectboxColumn(options=["F", "T", "D"], width="small"),
+                                           "Active": st.column_config.CheckboxColumn(width="small"),
+                                           "NLL games": st.column_config.NumberColumn(help="Games in the last four seasons")})
+        if st.form_submit_button("Save reserve players", icon=":material/save:"):
+            ed.index = df.index
+            for p in ed.index:
+                if bool(ed.loc[p, "Active"]):
+                    act[str(p)] = team
+                else:
+                    act.pop(str(p), None)
+                if p >= 95_000_000 or not isinstance(c.pos.get(p), str):
+                    pos_ov[str(p)] = ed.loc[p, "Pos"]
+                elif ed.loc[p, "Pos"] != c.pos.get(p):
+                    pos_ov[str(p)] = ed.loc[p, "Pos"]
+                else:
+                    pos_ov.pop(str(p), None)
+            C.save_overrides(ov, "Reserve players saved")
+            st.rerun()
 
 
 def league_overview(sim):
@@ -1510,7 +1565,7 @@ with the best projected player at the same position. Questionable players stay i
 players who actually dressed (switch in the sidebar). Everything can be changed on **Lineups**.
 
 #### 6 · Season
-5,000 simulations of the remaining schedule with current lineups and a team-strength shock per simulated season
+10,000 simulations of the remaining schedule with current lineups and a team-strength shock per simulated season
 (strength forecasts are only loosely right). Playoffs (2024- format): top 8; quarterfinals one game at the higher
 seed; semifinals re-seeded and the Final best of three.
 """

@@ -240,6 +240,36 @@ def build(refresh_dump: bool = True, scrape_live: bool = True, verbose: bool = T
     players = players.reset_index()
 
     ro.to_parquet(LAKE / "rosters.parquet")
+
+    reserve_new = pd.DataFrame()
+    # reserve lists: players a team holds the rights to who are NOT on the active roster page
+    # (Hold Out, injured reserve, PUP, protected, suspended), from the official transactions log
+    try:
+        from . import transactions as X
+        from .brand import TEAM_NAME
+        rs = X.status({v: k for k, v in TEAM_NAME.items()})
+        league_year = f"{CURRENT_SEASON - 1}-07-01"            # teams re-file these lists every league year
+        rs = rs[rs.list.isin(X.RESERVE) & (rs.date >= league_year)
+                & ~rs.player.map(norm).isin(set(ro.name.map(norm)))].copy()
+        nm_team = {}
+        for pl, nmv in names.items():
+            nm_team.setdefault(norm(nmv), []).append(pl)
+        def rid(name, team):
+            c = nm_team.get(norm(name), [])
+            if len(c) > 1:
+                c = [x for x in c if last_team.get(x) == team] or sorted(c)[-1:]
+            return int(c[0]) if c else None
+        rs["player_id"] = [rid(n, t) for n, t in zip(rs.player, rs.team)]
+        # no NLL games yet (e.g. a drafted rookie holding out): stable synthetic id so he can still be activated
+        import zlib
+        rs["player_id"] = [int(p) if pd.notna(p) else 95_000_000 + zlib.crc32(norm(n).encode()) % 4_000_000
+                           for p, n in zip(rs.player_id, rs.player)]
+        rs = rs.rename(columns={"player": "name", "player_id": "player"})
+        reserve_new = rs[rs.player >= 95_000_000]
+        rs[["team", "player", "name", "list", "date", "text"]].to_parquet(LAKE / "roster_status.parquet")
+        print("reserve lists:", len(rs), "players,", int((rs.player >= 95_000_000).sum()), "without NLL games")
+    except Exception as e:  # noqa: BLE001 - the log is a nice-to-have; never block the refresh on it
+        print("reserve lists skipped:", type(e).__name__, e)
     inj = S.injury_reports(40)
     inj["team"] = inj.team_city.map(CITY)
     nm = players.assign(k=players.name.map(norm))
@@ -285,6 +315,10 @@ def build(refresh_dump: bool = True, scrape_live: bool = True, verbose: bool = T
     games.to_parquet(LAKE / "games.parquet")
     pg.to_parquet(LAKE / "player_games.parquet")
     gg.to_parquet(LAKE / "goalie_games.parquet")
+    if len(reserve_new):     # holdouts with no NLL games: name + team so they can be shown and activated
+        add = reserve_new[~reserve_new.player.isin(players.player)]
+        players = pd.concat([players, pd.DataFrame({"player": add.player.astype("int64"), "name": add.name,
+                                                    "team_now": add.team})], ignore_index=True)
     players.to_parquet(LAKE / "players.parquet")
     pd.DataFrame([dict(built=pd.Timestamp.now("UTC").isoformat(), nllstats_stamp=dump.get("_stamp"),
                        games=len(games), live_filled=len(add_g), xcheck_bad=len(bad))]).to_parquet(LAKE / "meta.parquet")

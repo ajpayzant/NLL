@@ -28,7 +28,8 @@ PROP_K = dict(g=6, a=8, pts=11, sog=14, lb=10, cto=4, to=5, pim=4)
 
 def load():
     return {k: pd.read_parquet(LAKE / f"{k}.parquet") for k in
-            ["games", "player_games", "goalie_games", "players", "rosters", "injuries", "schedule"]}
+            ["games", "player_games", "goalie_games", "players", "rosters", "injuries", "schedule"]
+            + (["roster_status"] if (LAKE / "roster_status.parquet").exists() else [])}
 
 
 def load_overrides() -> dict:
@@ -79,19 +80,22 @@ class Context:
         self.C = M.coef()
 
     # ---------------------------------------------------------------- tables
-    def runner_table(self, ids) -> pd.DataFrame:
+    def runner_table(self, ids, pos_override: dict | None = None) -> pd.DataFrame:
+        """Ratings for these runners. pos_override {pid: F/T/D} sets the position of players with no NLL games
+        (e.g. an activated hold-out rookie), which decides their starting rating."""
+        po = {int(k): v for k, v in (pos_override or {}).items()}
         rows = []
         for p in ids:
             if p in self.RR.index:
                 rows.append(self.RR.loc[p])
             else:
-                pos = self.pos.get(p) if isinstance(self.pos.get(p), str) else "T"
+                pos = po.get(p) or (self.pos.get(p) if isinstance(self.pos.get(p), str) else "T")
                 rows.append(R.new_runner(pos if pos != "G" else "T", self.pri, self.P).rename(p))
         r = pd.DataFrame(rows)
         r.index = list(ids)
         r["name"] = self.names.reindex(r.index).fillna("?").to_numpy()
-        r["pos"] = [self.pos.get(p) if isinstance(self.pos.get(p), str) and self.pos.get(p) != "G" else
-                    (r.pos.get(p) if isinstance(r.pos.get(p), str) else "T") for p in r.index]
+        r["pos"] = [po.get(p) or (self.pos.get(p) if isinstance(self.pos.get(p), str) and self.pos.get(p) != "G" else
+                    (r.pos.get(p) if isinstance(r.pos.get(p), str) else "T")) for p in r.index]
         return r
 
     def goalie_sv(self, g, ov: dict | None = None) -> float:
@@ -131,6 +135,22 @@ class Context:
         lu = LU.project_lineup(team, self.asof, T["player_games"], T["goalie_games"], self._roster(ov), self.RR, self.GR,
                                T["injuries"], tov)
         lu["source"] = "override" if (tov.get("scratch") or tov.get("add") or tov.get("goalie")) else "last game"
+        # reserve-list players (hold out etc.) the user activated for the season: straight into the lineup,
+        # replacing the lowest-rated runner at the same position (they're returning regulars, not depth)
+        act = [int(p) for p, t in (ov or {}).get("season", {}).get("activate", {}).items() if t == team]
+        act = [p for p in act if p not in lu["runners"] and str(p) not in set(map(str, tov.get("scratch", [])))]
+        if act:
+            rr = self.runner_table(lu["runners"], (ov or {}).get("season", {}).get("pos"))
+            for p in act:
+                pos = (ov or {}).get("season", {}).get("pos", {}).get(str(p)) or self.pos.get(p)
+                pos = pos if isinstance(pos, str) and pos in ("F", "T", "D") else "F"
+                same = rr[(rr.pos == pos) & (~rr.index.isin(act))]
+                if len(lu["runners"]) >= LU.RUNNERS and len(same):
+                    out = same.pts.idxmin()
+                    lu["runners"] = [x for x in lu["runners"] if x != out]
+                    rr = rr.drop(index=out)
+                lu["runners"].append(p)
+            lu["source"] = "override"
         return lu
 
     def _roster(self, ov):
@@ -149,7 +169,7 @@ class Context:
 
     def side(self, lu: dict, ov: dict | None, team_adj: dict | None = None) -> M.TeamSide:
         ov = ov or {}
-        r = apply_player_overrides(self.runner_table(lu["runners"]), ov.get("players", {}))
+        r = apply_player_overrides(self.runner_table(lu["runners"], ov.get("season", {}).get("pos")), ov.get("players", {}))
         g = lu["goalie"]
         t = lu["team"]
         adj = dict(att=0.0, defn=0.0)
@@ -225,7 +245,7 @@ def _lu_info(ctx, S: M.TeamSide) -> dict:
 PLAYOFF_TEAMS = 8
 
 
-def season_sim(ctx: Context, ov: dict | None = None, n: int = 5000, seed: int = 0, strength_sd: float = 0.6):
+def season_sim(ctx: Context, ov: dict | None = None, n: int = 10000, seed: int = 0, strength_sd: float = 0.6):
     """Remaining regular season + playoffs. Each simulated season draws a team-strength shock (sd in goals of
     margin) because strength forecasts are only loosely right. Playoffs (2024- format): top 8, quarterfinals single
     game at the higher seed (1v8 ...), semifinals best of 3 re-seeded, final best of 3."""
@@ -376,7 +396,7 @@ def player_season(ctx: Context, sim: dict, ov: dict | None = None) -> pd.DataFra
         ro = ctx._roster(ov)
         extra = ro[(ro.team == team) & (ro.pos != "G")].player.dropna().astype(int)
         ids = list(dict.fromkeys(dressed + [p for p in extra if p not in dressed]))
-        r = apply_player_overrides(ctx.runner_table(ids), ov.get("players", {}))
+        r = apply_player_overrides(ctx.runner_table(ids, ov.get("season", {}).get("pos")), ov.get("players", {}))
         k_g = team_xg / max(r.loc[dressed].g.sum(), 1e-6)
         out_ids = set(S.info.get("out", []))
         for pid in ids:

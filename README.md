@@ -40,3 +40,15 @@ Season: team strength, roster moves, games missed. Stored in a gist on Streamlit
 
 ## Streamlit Cloud
 Main file `app/nll_app.py`, Python 3.12. Optional secrets for shared overrides: `gist_id`, `github_token` (gist scope).
+
+## Analytics app
+A separate stats-only app (no projections, no odds), laid out like the PLL Analytics app: `streamlit run analytics_app.py`
+(Streamlit Cloud main file `analytics_app.py`). Reads the same `data/lake/` tables.
+- **League:** Home, League overview, Schedule & results, Game Center (box score, scoring flow, scoring summary, penalties), Leaderboards
+- **Teams:** Team profiles, Team styles, Compare teams, Matchup history
+- **Players:** Player ratings (GAR), Player profiles, Assist network, Goalies & specialists, Compare players
+- **Reference:** Stat definitions (including what NLL data can't support), Data checks
+
+**GAR** (`analytics/ratings.py`) = goals added per game above a replacement player at the same position, one scale for
+forwards, transition, defence and goalies, in the spirit of PLL performance PAR. Checks: `python research/analytics_rating_check.py`.
+Headless page test: `python research/smoke_analytics.py`.
