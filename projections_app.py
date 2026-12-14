@@ -374,7 +374,8 @@ def lineup_editor(day: str, row, team: str, pr: dict, compact: bool = False):
         "LB/G": [pov.get(str(p), {}).get("lb", round(r.lb[p], 2)) for p in pool],
         "CTO/G": [pov.get(str(p), {}).get("cto", round(r.cto[p], 2)) for p in pool],
         "Model pts/G": [round(r.pts[p], 2) for p in pool],
-        "Tonight pts": [round(pts_tonight.get(p, np.nan), 2) for p in pool],
+        "Tonight pts": [f"{pts_tonight[p]:.2f}" if p in pts_tonight.index and pd.notna(pts_tonight.get(p)) else "—"
+                        for p in pool],
         "GP (4 yrs)": [int(r.gp[p]) if pd.notna(r.gp.get(p)) else 0 for p in pool]}, index=pool)
     t = t.sort_values(["Dressed", "Pos", "Model pts/G"], ascending=[False, True, False],
                       key=lambda s: s.map(C.POS_ORDER) if s.name == "Pos" else s)
@@ -394,7 +395,7 @@ def lineup_editor(day: str, row, team: str, pr: dict, compact: bool = False):
                                 disabled=[x for x in ["Player", "Pos", "Status", "Model pts/G", "Tonight pts", "GP (4 yrs)"]
                                           if x in t],
                                 column_config={
-                                    "Dressed": st.column_config.CheckboxColumn("Dress", width=60, pinned=True),
+                                    "Dressed": st.column_config.CheckboxColumn("Dress", width=76, pinned=True),
                                     "Player": st.column_config.TextColumn(pinned=True, width=150),
                                     "Pos": st.column_config.TextColumn(width=45),
                                     "Shots/G": st.column_config.NumberColumn(format="%.2f", min_value=0.0, max_value=20.0),
@@ -402,7 +403,7 @@ def lineup_editor(day: str, row, team: str, pr: dict, compact: bool = False):
                                     "Assists/G": st.column_config.NumberColumn(format="%.2f", min_value=0.0, max_value=8.0),
                                     "LB/G": st.column_config.NumberColumn(format="%.2f", min_value=0.0, max_value=15.0),
                                     "CTO/G": st.column_config.NumberColumn(format="%.2f", min_value=0.0, max_value=5.0),
-                                    "Tonight pts": st.column_config.NumberColumn(help="This game's projection with current saved changes"),
+                                    "Tonight pts": st.column_config.TextColumn(help="This game's projection with current saved changes (— = not dressed)"),
                                     "Model pts/G": st.column_config.NumberColumn(help="Rating against an average opponent"),
                                     "Status": st.column_config.TextColumn(width=105, help="Latest NLL injury report")},
                                 key=f"ed_{team}_{day}")
