@@ -72,9 +72,9 @@ def render(L: pd.DataFrame, long_names: dict, key: str = "pg", source_note: str 
     if source_note:
         st.caption(source_note)
     c = st.columns([2, 2, 2])
-    which = c[0].segmented_control("Lines", ["Balanced line", "Every rung"], default="Balanced line", key=f"{key}_which",
+    which = c[0].segmented_control("Lines", ["Balanced line", "Every line"], default="Balanced line", key=f"{key}_which",
                                    help="Balanced line = each player-stat's oX.5 line nearest 50/50, the line a book would "
-                                        "hang. Every rung = every X+ ladder price between 3% and 97%.") or "Balanced line"
+                                        "hang. Every line = every oX.5 ladder price between 3% and 97%.") or "Balanced line"
     stats = sorted(L.Stat.unique(), key=lambda s: list(long_names.values()).index(s) if s in long_names.values() else 99)
     pick = c[1].multiselect("Stats", stats, default=stats, key=f"{key}_stats")
     pos = sorted(L.Pos.dropna().unique())

@@ -15,7 +15,10 @@ import streamlit as st
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-st.set_page_config(page_title="NLL Analytics", page_icon="🥍", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="NLL Analytics", page_icon="data:image/png;base64," + __import__("base64").b64encode((Path(__file__).resolve().parent / "assets" / "nll_icon.png").read_bytes()).decode(), layout="wide", initial_sidebar_state="expanded")
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # noqa: E402
+from nll.freshness import ensure_fresh  # noqa: E402
+ensure_fresh(Path(__file__).resolve().parent)   # new library code after a push (see nll/freshness.py)
 from analytics import page as P  # noqa: E402
 from nll.brand import LEAGUE_LOGO  # noqa: E402
 

@@ -255,3 +255,175 @@ def _ratings(v: str):
 def ratings():
     """(season board, runner game values, goalie game values)."""
     return _ratings(_ver())
+
+
+# ---- time windows: Season / Career / Last 5 / Last 10 ------------------------------------------------------
+# Last N = each player's (or team's) last N games of the chosen season, so a retired player's old form never
+# sits on the same board as this season's. Career = every season, chosen game type.
+SCOPES = ["Season", "Career", "Last 5", "Last 10"]
+
+
+def scope_n(scope: str) -> int | None:
+    return int(scope.split()[-1]) if scope.startswith("Last") else None
+
+
+def scope_label(scope: str, season: int | None) -> str:
+    if scope == "Career":
+        return f"Career (since {season_label(FIRST_SEASON)})"
+    return f"{season_label(season)}" + ("" if scope == "Season" else f" · {scope.lower()} games")
+
+
+def _window(df: pd.DataFrame, by: str, scope: str, season: int | None) -> pd.DataFrame:
+    if scope != "Career":
+        df = df[df.season == season]
+    df = df.sort_values(["date", "game_id"])
+    n = scope_n(scope)
+    return df.groupby(by, group_keys=False).tail(n) if n else df
+
+
+def _last_team(s: pd.Series) -> str:
+    return str(s.iloc[-1])
+
+
+def _all_teams(s: pd.Series) -> str:
+    return "/".join(dict.fromkeys(s))
+
+
+def team_agg(t: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+    """Team totals and rates (offence and defence) over any set of team-game rows."""
+    a = t.groupby(keys).agg(
+        gp=("game_id", "nunique"), w=("win", "sum"), gf=("gf", "sum"), ga=("ga", "sum"), ot=("ot", "sum"),
+        sog=("sog", "sum"), sog_a=("sog_o", "sum"), lb=("lb", "sum"), lb_a=("lb_o", "sum"), to=("to", "sum"),
+        to_a=("to_o", "sum"), cto=("cto", "sum"), cto_a=("cto_o", "sum"), pim=("pim", "sum"), pim_a=("pim_o", "sum"),
+        ppg=("ppg", "sum"), ppg_a=("ppg_o", "sum"), shg=("shg", "sum"), fow=("fow", "sum"), foa=("foa", "sum"),
+        ast=("a", "sum"), blk=("blk", "sum"), blk_n=("blk", "count"), home_gp=("home", "sum"),
+        last_date=("date", "max")).reset_index()
+    hw = t[t.home].groupby(keys).win.sum()
+    a["home_w"] = pd.MultiIndex.from_frame(a[keys]).map(hw.to_dict()).fillna(0) if len(keys) > 1 else a[keys[0]].map(hw).fillna(0)
+    a["blk"] = a.blk.where(a.blk_n > 0)
+    a["l"] = a.gp - a.w
+    a["win_pct"] = a.w / a.gp
+    a["gf_g"], a["ga_g"] = a.gf / a.gp, a.ga / a.gp
+    a["diff_g"] = a.gf_g - a.ga_g
+    a["sog_g"], a["sog_a_g"] = a.sog / a.gp, a.sog_a / a.gp
+    a["sh_pct"] = a.gf / a.sog
+    a["sv_pct"] = 1 - a.ga / a.sog_a
+    a["opp_sh_pct"] = a.ga / a.sog_a
+    a["pdo"] = a.sh_pct + a.sv_pct
+    a["lb_g"], a["lb_share"], a["lb_a_g"] = a.lb / a.gp, a.lb / (a.lb + a.lb_a), a.lb_a / a.gp
+    a["to_g"], a["cto_g"] = a.to / a.gp, a.cto / a.gp
+    a["to_a_g"], a["cto_a_g"] = a.to_a / a.gp, a.cto_a / a.gp      # opponent turnovers (forced + unforced), caused by opp
+    a["blk_g"] = a.blk / a.gp
+    a["pim_g"], a["pim_a_g"] = a.pim / a.gp, a.pim_a / a.gp
+    a["pp_g"], a["ppg_a_g"] = a.ppg / a.gp, a.ppg_a / a.gp
+    a["fo_pct"] = a.fow / a.foa.where(a.foa > 0)
+    a["ast_rate"] = a.ast / a.gf
+    a["sog_share"] = a.sog / (a.sog + a.sog_a)
+    a["pyth"] = a.gf ** 2.2 / (a.gf ** 2.2 + a.ga ** 2.2)
+    if "team" in a:
+        a["name"] = a.team.map(TEAM_NAME).fillna(a.team)
+    return a
+
+
+@st.cache_data(show_spinner=False)
+def _team_scope(v: str, playoffs: bool, scope: str, season: int | None) -> pd.DataFrame:
+    t = _team_games(v)
+    t = t[t.playoffs == playoffs]
+    w = _window(t, "team", scope, season)
+    if w.empty:
+        return pd.DataFrame()
+    a = team_agg(w, ["team"])
+    if scope == "Career":
+        s = w.groupby("team").season.agg(["nunique", "min", "max"])
+        a["seasons"], a["first"], a["last"] = a.team.map(s["nunique"]), a.team.map(s["min"]), a.team.map(s["max"])
+    return a
+
+
+def team_scope(playoffs: bool, scope: str, season: int | None = None) -> pd.DataFrame:
+    """One row per team over a window (Season / Career / Last 5 / Last 10)."""
+    return _team_scope(_ver(), playoffs, scope, None if scope == "Career" else int(season))
+
+
+def player_agg(pg: pd.DataFrame, keys: list[str], team_fn=_all_teams) -> pd.DataFrame:
+    a = pg.groupby(keys).agg(
+        team=("team", team_fn), pos=("pos", lambda s: s.mode().iat[0]),
+        gp=("game_id", "nunique"), g=("g", "sum"), a=("a", "sum"), pts=("pts", "sum"), sog=("sog", "sum"),
+        lb=("lb", "sum"), to=("to", "sum"), cto=("cto", "sum"), blk=("blk", "sum"), blk_n=("blk", "count"),
+        pim=("pim", "sum"), ppg=("ppg", "sum"), shg=("shg", "sum"), fow=("fow", "sum"), foa=("foa", "sum")).reset_index()
+    a["blk"] = a.blk.where(a.blk_n > 0)
+    for c in ["g", "a", "pts", "sog", "lb", "to", "cto", "pim", "blk", "ppg"]:
+        a[f"{c}_g"] = a[c] / a.gp
+    a["sh_pct"] = a.g / a.sog.where(a.sog > 0)
+    a["fo_pct"] = a.fow / a.foa.where(a.foa > 0)
+    a["fo_g"] = a.foa / a.gp
+    a["name"] = a.player.map(players()["name"])
+    return a
+
+
+@st.cache_data(show_spinner=False)
+def _player_scope(v: str, playoffs: bool, scope: str, season: int | None) -> pd.DataFrame:
+    pg = _pg(v)
+    pg = pg[pg.playoffs == playoffs]
+    w = _window(pg, "player", scope, season)
+    if w.empty:
+        return pd.DataFrame()
+    if scope == "Career":
+        a = player_agg(w, ["player"], _last_team)
+        s = w.groupby("player").season.agg(["nunique", "min", "max"])
+        a["seasons"], a["first"], a["last"] = a.player.map(s["nunique"]), a.player.map(s["min"]), a.player.map(s["max"])
+        return a
+    a = player_agg(w, ["player"])
+    a.insert(0, "season", season)
+    return a
+
+
+def player_scope(playoffs: bool, scope: str, season: int | None = None) -> pd.DataFrame:
+    """One row per runner over a window (Season / Career / Last 5 / Last 10)."""
+    return _player_scope(_ver(), playoffs, scope, None if scope == "Career" else int(season))
+
+
+def goalie_agg(gg: pd.DataFrame, keys: list[str], team_fn=_all_teams) -> pd.DataFrame:
+    """Goalie totals; GSAA uses each game's season league save % (gg needs column lg_sv)."""
+    gg = gg.assign(xga=gg.sf * (1 - gg.lg_sv), start=(gg.sec >= 1800).astype(int))
+    a = gg.groupby(keys).agg(
+        team=("team", team_fn), gp=("game_id", "nunique"), starts=("start", "sum"), min=("min", "sum"),
+        sf=("sf", "sum"), sv=("sv", "sum"), ga=("ga", "sum"), xga=("xga", "sum"), w=("win", "sum"), l=("loss", "sum"),
+        a=("a", "sum"), lb=("lb", "sum")).reset_index()
+    a["sv_pct"] = a.sv / a.sf.where(a.sf > 0)
+    a["gaa"] = a.ga / a["min"].where(a["min"] > 0) * 60
+    a["lg_sv"] = 1 - a.xga / a.sf.where(a.sf > 0)
+    a["gsaa"] = a.xga - a.ga
+    a["gsaa_60"] = a.gsaa / a["min"].where(a["min"] > 0) * 60
+    a["sf_60"] = a.sf / a["min"].where(a["min"] > 0) * 60
+    a["name"] = a.player.map(players()["name"])
+    return a
+
+
+@st.cache_data(show_spinner=False)
+def _gg_lg(v: str) -> pd.DataFrame:
+    gg = _gg(v)
+    lg = gg.groupby(["season", "playoffs"]).agg(sf=("sf", "sum"), ga=("ga", "sum"))
+    lg_sv = (1 - lg.ga / lg.sf).rename("lg_sv")
+    return gg.join(lg_sv, on=["season", "playoffs"])
+
+
+def goalie_games_lg() -> pd.DataFrame:
+    """goalie_games() plus that season's league save % (same game type)."""
+    return _gg_lg(_ver())
+
+
+@st.cache_data(show_spinner=False)
+def _goalie_scope(v: str, playoffs: bool, scope: str, season: int | None) -> pd.DataFrame:
+    gg = _gg_lg(v)
+    gg = gg[gg.playoffs == playoffs]
+    w = _window(gg, "player", scope, season)
+    if w.empty:
+        return pd.DataFrame()
+    a = goalie_agg(w, ["player"], _last_team if scope == "Career" else _all_teams)
+    if scope != "Career":
+        a.insert(0, "season", season)
+    return a
+
+
+def goalie_scope(playoffs: bool, scope: str, season: int | None = None) -> pd.DataFrame:
+    return _goalie_scope(_ver(), playoffs, scope, None if scope == "Career" else int(season))

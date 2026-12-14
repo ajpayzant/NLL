@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 
+FO_K, FO_PRIOR = 20.0, 0.45
 RUNNER_STATS = ["sog", "g", "a", "lb", "cto", "to", "pim", "blk", "ppg", "fow", "foa"]
 
 
@@ -54,6 +55,15 @@ def runners(pg: pd.DataFrame, asof, P: Params, pri: pd.DataFrame | None = None) 
     w = _w(h.date, asof, P.half_life)
     X = h[RUNNER_STATS].fillna(0).to_numpy() * w[:, None]
     agg = pd.DataFrame(X, columns=RUNNER_STATS, index=h.index).assign(w=w, player=h.player.to_numpy()).groupby("player").sum()
+    # share of his team's draws in games where the team's faceoffs were recorded
+    # (by games played, newest weighted most: roles change quickly - a new specialist takes over within weeks)
+    tfo = h.groupby(["game_id", "team"]).foa.transform("sum")
+    fr = h[tfo > 0].assign(sh=lambda x: x.foa.fillna(0) / tfo[tfo > 0]).sort_values("date")
+    fr = fr.assign(k=fr.groupby("player").cumcount(ascending=False))
+    fr = fr[fr.k < 12]
+    fw = 0.8 ** fr.k
+    fsh = pd.DataFrame(dict(x=fr.sh * fw, w=fw, player=fr.player)).groupby("player").sum()
+    agg["fo_share"] = (fsh.x / fsh.w.where(fsh.w > 0)).reindex(agg.index).fillna(0.0)
     last = h.sort_values("date").drop_duplicates("player", keep="last").set_index("player")
     agg["pos"] = last.pos.reindex(agg.index)
     agg["team_last"] = last.team.reindex(agg.index)
@@ -81,7 +91,11 @@ def finalize(agg: pd.DataFrame, pri: pd.DataFrame, P: Params) -> pd.DataFrame:
     for c in ["lb", "cto", "to", "pim", "blk", "ppg"]:
         r[c] = (agg[c] + P.k_misc * pr[c]) / (agg.w + P.k_misc)
     r["fo_pct"] = (agg.fow + 20) / (agg.foa + 40)
+    # faceoffs: draws taken per game played and win rate shrunk toward FO_PRIOR by FO_K draws (season-to-season
+    # r 0.77 for 100+ draw takers; K and prior picked on next-season error)
     r["foa"] = agg.foa / agg.w.clip(lower=1e-9)
+    r["fo_skill"] = (agg.fow + FO_K * FO_PRIOR) / (agg.foa + FO_K)
+    r["fo_share"] = agg["fo_share"] if "fo_share" in agg else 0.0
     r["pts"] = r.g + r.a
     return r
 

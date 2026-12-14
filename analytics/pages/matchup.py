@@ -46,7 +46,7 @@ st.markdown(f"<div class='sb'><div class='tm'>{logo(a, 56, False)}<div><div clas
             f"<div class='rec'>{h.ga.mean() if len(h) else 0:.1f} goals per meeting</div></div>{logo(b, 56, False)}</div></div>",
             unsafe_allow_html=True)
 
-l, r = st.columns([1.15, 1], gap="large")
+l, r = P.ui.flow([1.15, 1], 420, gap="large", key="mu_top")
 with l:
     P.section("Every meeting")
     if h.empty:
@@ -63,6 +63,7 @@ with l:
                           on_select="rerun", selection_mode="single-row", key=f"mu_tbl_{a}_{b}_{since}")
         if ev and ev.selection and ev.selection.rows:
             P.link_to("game", "Open in Game Center", game=int(h.game_id.iloc[ev.selection.rows[0]]))
+        P.download(out.drop(columns="Winner").assign(Winner=[a if x else b for x in h.win]), f"meetings_{a}_{b}", key="mu_csv")
         st.caption(f"Score from {TEAM_NAME.get(a, a)}'s side. Select a row for the box score.")
 with r:
     season = D.latest_completed_season()
@@ -109,4 +110,4 @@ ids = h.game_id
 x = pg[pg.game_id.isin(ids) & pg.team.isin([a, b])].groupby(["player", "team"]).agg(
     gp=("game_id", "nunique"), g=("g", "sum"), a=("a", "sum"), pts=("pts", "sum")).reset_index().sort_values("pts", ascending=False).head(15)
 P.table(pd.DataFrame({"Player": x.player.map(D.names()), "Team": x.team, "GP": x.gp, "G": x.g, "A": x.a, "PTS": x.pts,
-                      "PTS/G": (x.pts / x.gp).round(2)}), logo_team="Team")
+                      "PTS/G": (x.pts / x.gp).round(2)}), logo_team="Team", csv=f"matchup_scorers_{a}_{b}")

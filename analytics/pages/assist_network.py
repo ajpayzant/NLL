@@ -13,11 +13,10 @@ P.init_page("Assist network", "Who sets up whom: passer → scorer connections f
 gl = D.lake("goals")
 g = D.games()
 gl = gl.merge(g[["game_id", "season", "playoffs"]], on="game_id")
-c = st.columns([1, 1.6, 1.6, 1.4])
-season = P.season_picker(container=c[0], key="an_season")
-team = P.team_picker(season, container=c[1], key=f"an_team_{season}")
-which = c[2].segmented_control("Assists counted", ["First assist", "Both assists"], default="First assist", key="an_which") or "First assist"
-po = P.scope_picker(key="an_scope", container=c[3])
+season = P.season_picker(key="an_season")
+team = P.team_picker(season, key=f"an_team_{season}")
+po = P.scope_picker(key="an_scope")
+which = st.segmented_control("Assists counted", ["First assist", "Both assists"], default="First assist", key="an_which") or "First assist"
 x = gl[(gl.season == season) & (gl.team == team) & (gl.playoffs == po)]
 if x.empty:
     st.info("No goals for that selection.")
@@ -39,7 +38,7 @@ k[3].metric("Different scorers", int(sc.size), f"top scorer {sc.iat[0] / len(x):
 pairs = links.groupby(["passer", "scorer"]).size().rename("Goals").reset_index()
 pairs["Passer"] = pairs.passer.map(nm)
 pairs["Scorer"] = pairs.scorer.map(nm)
-l, r = st.columns([1.35, 1], gap="large")
+l, r = P.ui.flow([1.35, 1], 420, gap="large", key="an_top")
 with l:
     st.markdown("##### Passer → scorer")
     tp = fed.head(10).index.map(nm).tolist()
@@ -54,6 +53,7 @@ with r:
     st.markdown("##### Top connections")
     st.dataframe(pairs.sort_values("Goals", ascending=False)[["Passer", "Scorer", "Goals"]].head(15), hide_index=True,
                  width="stretch", height=380)
+    P.download(pairs.sort_values("Goals", ascending=False)[["Passer", "Scorer", "Goals"]], f"assist_pairs_{team}_{season}", key="an_csv_pairs")
 
 st.markdown("##### Creation profile")
 prof = pd.DataFrame({"Goals": sc, "Unassisted": x[x.a1.isna()].groupby("scorer").size(),
@@ -65,6 +65,7 @@ prof["Top feeder"] = [pairs[pairs.scorer == p].sort_values("Goals").Passer.iloc[
 prof = prof.sort_values(["Goals", "Assists"], ascending=False)
 st.dataframe(prof[["Player", "Goals", "Unassisted", "Assisted %", "Assists", "PP goals", "Top target", "Top feeder"]], hide_index=True,
              width="stretch", column_config={"Assisted %": P.PCT})
+P.download(prof[["Player", "Goals", "Unassisted", "Assisted %", "Assists", "PP goals", "Top target", "Top feeder"]], f"creation_{team}_{season}", key="an_csv_prof")
 st.caption("From the timed goal log. Unassisted = no credited assist. 'Assists' counts the assist type chosen above.")
 
 st.markdown("##### League: share of goals assisted, by team")

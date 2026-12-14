@@ -11,11 +11,11 @@ from nll.brand import LOGO, TEAM_NAME
 from nll.paths import CURRENT_SEASON
 
 P.init_page("Schedule & results", "Every game of a season. Select a finished game for its box score.", kicker="League")
-c = st.columns([1, 2, 1.6])
-season = P.season_picker(container=c[0], key="sc_season")
-teams = c[1].multiselect("Teams", D.teams_in(season), format_func=lambda t: TEAM_NAME.get(t, t), placeholder="All teams",
+season = P.season_picker(key="sc_season")
+c = st.columns([2, 1.6])
+teams = c[0].multiselect("Teams", D.teams_in(season), format_func=lambda t: TEAM_NAME.get(t, t), placeholder="All teams",
                          key="sc_teams")
-show = c[2].segmented_control("Show", ["All", "Results", "Upcoming"], default="All", key="sc_show") or "All"
+show = c[1].segmented_control("Show", ["All", "Results", "Upcoming"], default="All", key="sc_show") or "All"
 
 g = D.games()
 g = g[g.season == season]
@@ -77,4 +77,5 @@ if sel:
     else:
         P.select("team", r.home)
         P.link_to("matchup", "Matchup history for this game", team=r.home)
+P.download(out, f"schedule_{season}", key="sc_csv")
 st.caption("Select a row: finished games open in Game Center, upcoming ones in Matchup history.")

@@ -12,9 +12,8 @@ from analytics import page as P
 from nll.brand import LOGO, TEAM_NAME
 
 P.init_page("League overview", "Standings and team efficiency for a season, offence against defence.", kicker="League")
-c = st.columns([1, 1.4, 3])
-season = P.season_picker(container=c[0], key="lo_season")
-po = P.scope_picker(key="lo_scope", container=c[1])
+season = P.season_picker(key="lo_season")
+po = P.scope_picker(key="lo_scope")
 ts = D.team_seasons(po)
 t = ts[ts.season == season].sort_values(["win_pct", "diff_g"], ascending=False).reset_index(drop=True)
 if t.empty:
@@ -41,9 +40,9 @@ out = pd.DataFrame({"Team": t.name, "GP": t.gp, "W": t.w, "L": t.l, "W%": t.win_
 cfg = {c_: P.PCT for c_ in ["W%", "Exp W%", "Shooting %", "Save %"]}
 cfg["Save %"] = st.column_config.NumberColumn(format="%.3f")
 cfg["team"] = None
-P.table(out, cfg, logo_team="team")
+P.table(out, cfg, logo_team="team", csv=f"standings_{season}{'_playoffs' if po else ''}")
 
-l, r = st.columns(2)
+l, r = P.ui.flow(2, 420, gap="large", key="lo_scatter")
 with l:
     P.section("Offence vs defence", "Goals for and against per game; top-right is good at both (against axis reversed).")
     d = t.assign(logo=t.team.map(LOGO))
@@ -83,7 +82,10 @@ st.caption("League average: " + (f"{t[col].mean():.1%}" if pct else f"{t[col].me
 P.section("Player leaders", "Season totals; open Leaderboards for every stat and filter.")
 ps = D.player_seasons(po)
 ps = ps[ps.season == season]
-cols = st.columns(5)
+role = st.pills("Position", ["F", "T", "D"], selection_mode="multi", default=["F", "T", "D"],
+                format_func=D.POS_NAME.get, key="lo_role") or ["F", "T", "D"]
+ps = ps[ps.pos.isin(role)]
+cols = P.ui.flow(5, 240, key="lo_leaders")
 for cc, (lab, cn) in zip(cols, [("Points", "pts"), ("Goals", "g"), ("Assists", "a"), ("Loose balls", "lb"), ("Caused turnovers", "cto")]):
     top = ps.nlargest(5, cn)
     with cc:

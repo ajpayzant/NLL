@@ -6,8 +6,11 @@ Overrides (all optional, JSON-serialisable; the app keeps them per visitor, the 
 data/overrides/overrides.json):
     players:  {pid: {"sog": 9.0, "shp": 0.22, "a": 3.1, "lb": 5.0, "cto": .., "to": .., "pim": ..}}  # real units
     goalie_sv: {pid: 0.795}
-    teams:    {TEAM: {"scratch": [pid], "add": [pid], "goalie": pid, "att": +0.5, "def": -0.3}}   # per game day
-    season:   {"team": {TEAM: {"att": .., "def": ..}}, "moves": {pid: TEAM}, "games": {pid: n_missed}}
+    teams:    {TEAM: {"scratch": [pid], "add": [pid], "goalie": pid, "att": +0.5, "def": -0.3, "pos": {pid: "T"}}}
+    season:   {"team": {TEAM: {"att": .., "def": ..}}, "moves": {pid: TEAM}, "games": {pid: n_missed},
+               "depth": {TEAM: [pid, ...]}, "pos": {pid: "F"}, "starts": {TEAM: {goalie_pid: share}}}
+Team strength (att / def) is stored as goals added to the model's value; the app shows and edits the absolute
+goals scored / allowed per game against an average team (Context.team_strength gives the model's value).
 """
 from __future__ import annotations
 
@@ -23,7 +26,8 @@ from . import ratings as R
 from .paths import CURRENT_SEASON, LAKE, OVERRIDES
 
 N_SIMS = 10000
-PROP_K = dict(g=6, a=8, pts=11, sog=14, lb=10, cto=4, to=5, pim=4)
+PROP_K = dict(g=6, a=8, pts=11, sog=14, lb=10, cto=4, to=5, pim=4, fow=30)
+FO_MIN = 3.0          # projected draws taken per game to count as a faceoff taker (props, Faceoffs view)
 
 
 def load():
@@ -140,6 +144,15 @@ class Context:
                     lu["source"] = "override"
                 return lu
         T = self.T
+        depth = [int(p) for p in ((ov or {}).get("season", {}).get("depth") or {}).get(team) or []]
+        if depth:
+            # season depth chart (Teams page) replaces the projected lineup; this game's scratches / adds still apply
+            base = LU.project_lineup(team, self.asof, T["player_games"], T["goalie_games"], self._roster(ov), self.RR,
+                                     self.GR, T["injuries"], {"goalie": tov.get("goalie")} if tov.get("goalie") else {})
+            sc = set(int(p) for p in tov.get("scratch", []))
+            run = [p for p in depth if p not in sc] + [int(p) for p in tov.get("add", []) if int(p) not in depth]
+            lu = {**base, "runners": run, "removed": [], "filled": [], "source": "override"}
+            return lu
         lu = LU.project_lineup(team, self.asof, T["player_games"], T["goalie_games"], self._roster(ov), self.RR, self.GR,
                                T["injuries"], tov)
         lu["source"] = "override" if (tov.get("scratch") or tov.get("add") or tov.get("goalie")) else "last game"
@@ -177,14 +190,18 @@ class Context:
 
     def side(self, lu: dict, ov: dict | None, team_adj: dict | None = None) -> M.TeamSide:
         ov = ov or {}
-        r = apply_player_overrides(self.runner_table(lu["runners"], ov.get("season", {}).get("pos")), ov.get("players", {}))
-        g = lu["goalie"]
         t = lu["team"]
+        po = {**(ov.get("season", {}).get("pos") or {}), **((ov.get("teams", {}).get(t) or {}).get("pos") or {})}
+        r = apply_player_overrides(self.runner_table(lu["runners"], po), ov.get("players", {}))
+        g = lu["goalie"]
         adj = dict(att=0.0, defn=0.0)
         s_adj = ov.get("season", {}).get("team", {}).get(t, {})
         g_adj = ov.get("teams", {}).get(t, {})
-        adj["att"] = float(s_adj.get("att", 0) or 0) + float(g_adj.get("att", 0) or 0)
-        adj["defn"] = float(s_adj.get("def", 0) or 0) + float(g_adj.get("def", 0) or 0)
+        if team_adj is not None:                      # explicit (e.g. zeros for the model's own team strength)
+            adj["att"], adj["defn"] = float(team_adj.get("att", 0)), float(team_adj.get("def", 0))
+        else:
+            adj["att"] = float(s_adj.get("att", 0) or 0) + float(g_adj.get("att", 0) or 0)
+            adj["defn"] = float(s_adj.get("def", 0) or 0) + float(g_adj.get("def", 0) or 0)
         return M.TeamSide(team=t, runners=r, goalie=g, goalie_sv=self.goalie_sv(g, ov),
                           saf=float(self.TR["sa_f"].get(t, 1.0)), att_adj=adj["att"], def_adj=adj["defn"],
                           source=lu.get("source", "last game"), info=lu)
@@ -204,17 +221,51 @@ class Context:
         return mh, ma
 
     def game(self, home, away, overrides: dict | None = None, n_sims: int = N_SIMS, seed: int = 0, game_id=None,
-             use_actual: bool = False, neutral: bool = False) -> dict:
+             use_actual: bool = False, neutral: bool = False, keep_draws: bool = False) -> dict:
         ov = overrides or {}
         lh, la = self.lineup(home, ov, game_id, use_actual), self.lineup(away, ov, game_id, use_actual)
         H, A = self.side(lh, ov), self.side(la, ov)
         mh, ma = self.xg(H, A, neutral)
         sim = M.simulate_game(H, A, mh, ma, n=n_sims, seed=seed, C=self.C)
-        return summarize(self, H, A, sim)
+        return summarize(self, H, A, sim, keep_draws=keep_draws)
+
+    # ---------------------------------------------------------------- team strength (absolute, for the editors)
+    def league_teams(self) -> list[str]:
+        s = self.T["schedule"]
+        s = s[s.season == CURRENT_SEASON]
+        return sorted(set(s.home) | set(s.away)) or sorted(self.T["rosters"].team.dropna().unique())
+
+    def _plain_sides(self) -> dict:
+        if not hasattr(self, "_ps"):
+            self._ps = {t: self.side(self.lineup(t, {}), {}, team_adj={}) for t in self.league_teams()}
+        return self._ps
+
+    def team_strength(self, team: str, ov: dict | None = None, include: str = "none") -> tuple[float, float]:
+        """Goals scored and allowed per game against the league's other teams (each with the model's lineup, no
+        adjustments), neutral floor, with this team's lineup under `ov`. include: which of this team's strength
+        adjustments are added: 'none' (the model's value), 'season', or 'all' (season + this game's)."""
+        ov = ov or {}
+        sa = ov.get("season", {}).get("team", {}).get(team, {}) or {}
+        ga = ov.get("teams", {}).get(team, {}) or {}
+        att = dfn = 0.0
+        if include in ("season", "all"):
+            att += float(sa.get("att", 0) or 0)
+            dfn += float(sa.get("def", 0) or 0)
+        if include == "all":
+            att += float(ga.get("att", 0) or 0)
+            dfn += float(ga.get("def", 0) or 0)
+        me = self.side(self.lineup(team, ov), ov, team_adj={"att": att, "def": dfn})
+        opp = [S for t, S in self._plain_sides().items() if t != team]
+        if not opp:
+            return float(self.TR["env"]), float(self.TR["env"])
+        gf = [self.xg(me, o, neutral=True)[0] for o in opp]
+        gaa = [self.xg(o, me, neutral=True)[0] for o in opp]
+        return float(np.mean(gf)), float(np.mean(gaa))
 
 
-def summarize(ctx: Context, H: M.TeamSide, A: M.TeamSide, sim: dict) -> dict:
-    """Compact, cacheable projection: markets, player means + ladders, goalie means + ladders."""
+def summarize(ctx: Context, H: M.TeamSide, A: M.TeamSide, sim: dict, keep_draws: bool = False) -> dict:
+    """Compact, cacheable projection: markets, player means + ladders, goalie means + ladders, and (keep_draws) the
+    per-simulation draws in small integer types for same-game parlays and correlations."""
     rows = []
     for S, O in [(H, A), (A, H)]:
         r = S.runners
@@ -226,6 +277,11 @@ def summarize(ctx: Context, H: M.TeamSide, A: M.TeamSide, sim: dict) -> dict:
             for st in M.SIM_STATS:
                 row[st] = float(s[st].mean())
                 row[f"{st}_lad"] = M.ladder(s[st], PROP_K[st])
+            row["foa"] = float(s["foa"].mean())
+            row["fo_pct"] = float(s["fow"].sum() / s["foa"].sum()) if s["foa"].sum() > 0 else np.nan
+            row["fo_skill"] = float(r.fo_skill.get(pid)) if "fo_skill" in r and pd.notna(r.fo_skill.get(pid)) else np.nan
+            if row["foa"] < FO_MIN:              # not a faceoff taker: no faceoff prop
+                row["fow_lad"] = None
             rows.append(row)
         gs = sim["goalies"][S.goalie]
         rows.append(dict(player=int(S.goalie) if S.goalie is not None else -1, Player=ctx.names.get(S.goalie, "?"),
@@ -233,11 +289,34 @@ def summarize(ctx: Context, H: M.TeamSide, A: M.TeamSide, sim: dict) -> dict:
                          sv=float(gs["sv"].mean()), ga=float(gs["ga"].mean()), sf=float(gs["sf"].mean()),
                          sv_lad=M.ladder(gs["sv"], 70), ga_lad=M.ladder(gs["ga"], 25)))
     mk = M.markets(sim["sh"].astype(int), sim["sa"].astype(int), sim["ot"], sim["rh"].astype(int), sim["ra"].astype(int))
-    return dict(home=H.team, away=A.team, mu_h=sim["mu_h"], mu_a=sim["mu_a"], markets=mk,
-                sh=sim["sh"], sa=sim["sa"], players=pd.DataFrame(rows),
-                team=dict(home=dict(sog=float(sim["team_tot"][H.team]["sog"].mean())),
-                          away=dict(sog=float(sim["team_tot"][A.team]["sog"].mean()))),
-                lineups={H.team: _lu_info(ctx, H), A.team: _lu_info(ctx, A)})
+    out = dict(home=H.team, away=A.team, mu_h=sim["mu_h"], mu_a=sim["mu_a"], markets=mk,
+               sh=sim["sh"], sa=sim["sa"], players=pd.DataFrame(rows),
+               team=dict(home=dict(sog=float(sim["team_tot"][H.team]["sog"].mean())),
+                         away=dict(sog=float(sim["team_tot"][A.team]["sog"].mean()))),
+               lineups={H.team: _lu_info(ctx, H), A.team: _lu_info(ctx, A)})
+    if "hq" in sim:
+        out["periods"] = M.period_markets(sim, H, A)
+    if keep_draws:
+        out["draws"] = compact_draws(sim, H, A)
+    return out
+
+
+def compact_draws(sim: dict, H: M.TeamSide, A: M.TeamSide) -> dict:
+    """Per-simulation outcomes, memory-light (int8/int16): about 3 MB for a 10,000-sim game."""
+    ids = [int(p) for S in (H, A) for p in S.runners.index]
+    team = [S.team for S in (H, A) for _ in S.runners.index]
+    P = np.stack([np.stack([np.clip(sim["players"][p][s], 0, 127) for s in M.DRAW_STATS]) for S in (H, A)
+                  for p in S.runners.index]).astype(np.int8) if ids else np.zeros((0, len(M.DRAW_STATS), len(sim["sh"])), np.int8)
+    G = {}
+    for S in (H, A):
+        g = sim["goalies"][S.goalie]
+        G[S.team] = dict(goalie=int(S.goalie) if S.goalie is not None else -1, sv=g["sv"].astype(np.int16),
+                         ga=g["ga"].astype(np.int16))
+    return dict(ids=ids, team=team, stats=list(M.DRAW_STATS), P=P, goalies=G, home=H.team, away=A.team,
+                sh=sim["sh"], sa=sim["sa"], ot=sim["ot"].astype(bool), hq=sim["hq"], aq=sim["aq"],
+                first_team=sim["first_team"], last_team=sim["last_team"],
+                first_scorer=sim["first_scorer"].astype(np.int32), last_scorer=sim["last_scorer"].astype(np.int32),
+                hsog=sim["team_tot"][H.team]["sog"].astype(np.int16), asog=sim["team_tot"][A.team]["sog"].astype(np.int16))
 
 
 def _lu_info(ctx, S: M.TeamSide) -> dict:
@@ -261,8 +340,9 @@ def season_sim(ctx: Context, ov: dict | None = None, n: int = 10000, seed: int =
     ov = ov or {}
     s = T["schedule"]
     s = s[(s.season == CURRENT_SEASON) & (s.phase == "REG")]
-    done = s[s.status == "COMP"]
-    left = s[s.status != "COMP"].sort_values("date")
+    asof = ctx.asof
+    done = s[(s.status == "COMP") & (pd.to_datetime(s.date) < asof)]
+    left = s[~s.nll_id.isin(done.nll_id)].sort_values("date")
     teams = sorted(set(s.home) | set(s.away))
     idx = {t: i for i, t in enumerate(teams)}
     nT = len(teams)
@@ -274,11 +354,17 @@ def season_sim(ctx: Context, ov: dict | None = None, n: int = 10000, seed: int =
         GD0[idx[r.away]] += r.ag - r.hg
     # expected goals for every ordered pair from current lineups (incl. overrides) - home and neutral
     sides = {t: ctx.side(ctx.lineup(t, ov), ov) for t in teams}
+    split = goalie_split(ctx, ov, sides)
     XG = np.zeros((nT, nT, 2))
     for h in teams:
         for a in teams:
             if h != a:
-                XG[idx[h], idx[a]] = ctx.xg(sides[h], sides[a])
+                # remaining goalie starts split (season override): expected goals mixed over each team's goalies
+                for gh, wh in split[h].items():
+                    for ga_, wa in split[a].items():
+                        Hs = sides[h] if gh == sides[h].goalie else _with_goalie(ctx, sides[h], gh, ov)
+                        As = sides[a] if ga_ == sides[a].goalie else _with_goalie(ctx, sides[a], ga_, ov)
+                        XG[idx[h], idx[a]] += wh * wa * np.array(ctx.xg(Hs, As))
     rng = np.random.default_rng(seed)
     shock = rng.normal(0, strength_sd / 2, (n, nT))           # half to attack, half to defence
     wins = np.tile(W0, (n, 1))
@@ -379,17 +465,32 @@ def season_sim(ctx: Context, ov: dict | None = None, n: int = 10000, seed: int =
                 seeds=seeds_d, schedule=sched, sides=sides, XG=XG, teams=teams, n=n)
 
 
+def goalie_split(ctx: Context, ov: dict, sides: dict) -> dict:
+    """{team: {goalie: share of remaining starts}}: the season override if set, else the projected starter."""
+    out = {}
+    for t, S in sides.items():
+        st_ = {int(k): float(v) for k, v in ((ov.get("season", {}).get("starts") or {}).get(t) or {}).items() if float(v) > 0}
+        tot = sum(st_.values())
+        out[t] = {k: v / tot for k, v in st_.items()} if tot > 0 else {S.goalie: 1.0}
+    return out
+
+
+def _with_goalie(ctx: Context, S: M.TeamSide, g: int, ov: dict) -> M.TeamSide:
+    import dataclasses
+    return dataclasses.replace(S, goalie=g, goalie_sv=ctx.goalie_sv(g, ov))
+
+
 def player_season(ctx: Context, sim: dict, ov: dict | None = None) -> pd.DataFrame:
     """Season totals = actual so far + rate x remaining games x dress probability. Team goals scale to the team's
     projected goals in its remaining games (from the season simulation's matchups)."""
     ov = ov or {}
     T = ctx.T
     pg = T["player_games"]
-    cur = pg[(pg.season == CURRENT_SEASON) & ~pg.playoffs]
+    cur = pg[(pg.season == CURRENT_SEASON) & ~pg.playoffs & (pg.date < ctx.asof)]
     act = cur.groupby("player").agg(gp=("game_id", "nunique"), g=("g", "sum"), a=("a", "sum"), pts=("pts", "sum"),
                                     sog=("sog", "sum"), lb=("lb", "sum"), cto=("cto", "sum"), team=("team", "last"))
     gg = T["goalie_games"]
-    gcur = gg[(gg.season == CURRENT_SEASON) & ~gg.playoffs]
+    gcur = gg[(gg.season == CURRENT_SEASON) & ~gg.playoffs & (gg.date < ctx.asof)]
     gact = gcur.groupby("player").agg(gp=("game_id", "nunique"), sv=("sv", "sum"), ga=("ga", "sum"), sf=("sf", "sum"),
                                       w=("win", "sum"))
     sch = sim["schedule"]
@@ -416,15 +517,17 @@ def player_season(ctx: Context, sim: dict, ov: dict | None = None) -> pd.DataFra
             rows.append(dict(player=pid, Player=x["name"], Team=team, Pos=x.pos, gp=get("gp"), g=get("g"), a=get("a"),
                              pts=get("pts"), sog=get("sog"), lb=get("lb"), cto=get("cto"), games_left=n_left,
                              g_rate=x.g * k_g, a_rate=x.a * k_g, sog_rate=x.sog, lb_rate=x.lb, cto_rate=x.cto))
-        # goalies: starter takes the remaining starts unless overridden
-        g = S.goalie
-        if g is not None:
+        # goalies: the projected starter takes the remaining starts unless the season split says otherwise
+        split = goalie_split(ctx, ov, {team: S})[team]
+        xga = float(np.mean([sim["XG"][sim["teams"].index(o), sim["teams"].index(team), 0] for o in sim["teams"] if o != team]))
+        for g, share in split.items():
+            if g is None:
+                continue
             a0 = gact.loc[g] if g in gact.index else None
-            sv_rate = float(S.goalie_sv)
-            xga = float(np.mean([sim["XG"][sim["teams"].index(o), sim["teams"].index(team), 0] for o in sim["teams"] if o != team]))
-            n_left = max(left - missed.get(g, 0), 0)
+            sv_rate = float(ctx.goalie_sv(g, ov))
+            n_left = max(left * share - missed.get(g, 0), 0)
             sf = xga / max(1 - sv_rate, 0.05)
-            grows.append(dict(player=g, Player=ctx.names.get(g, "?"), Team=team, Pos="G",
+            grows.append(dict(player=g, Player=ctx.names.get(g, "?"), Team=team, Pos="G", share=share,
                               gp=float(a0.gp) if a0 is not None else 0, sv=float(a0.sv) if a0 is not None else 0,
                               ga=float(a0.ga) if a0 is not None else 0, w=float(a0.w) if a0 is not None else 0,
                               games_left=n_left, sv_rate=sv_rate, proj_sv=(float(a0.sv) if a0 is not None else 0) + n_left * (sf - xga),

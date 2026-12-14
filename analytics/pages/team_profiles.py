@@ -11,10 +11,9 @@ from analytics import page as P
 from nll.brand import LOGO, TEAM_NAME
 
 P.init_page("", "")
-c = st.columns([1, 1.6, 1.4, 2])
-season = P.season_picker(container=c[0], key="tp_season")
-team = P.team_picker(season, container=c[1], key=f"tp_team_{season}")
-po = P.scope_picker(key="tp_scope", container=c[2])
+season = P.season_picker(key="tp_season")
+team = P.team_picker(season, key=f"tp_team_{season}")
+po = P.scope_picker(key="tp_scope")
 ts = D.team_seasons(po)
 lg = ts[ts.season == season]
 row = lg[lg.team == team]
@@ -32,7 +31,7 @@ def rank(col, low=False):
     return f"#{int(x[team])} of {len(lg)}"
 
 
-k = st.columns(6)
+k = P.ui.flow(6, 140, key="tp_cards")
 cards = [("Record", f"{int(r.w)}-{int(r.l)}", f"{r.win_pct:.0%} · expected {r.pyth:.0%}"),
          ("Goals for / game", f"{r.gf_g:.2f}", rank("gf_g")), ("Goals against / game", f"{r.ga_g:.2f}", rank("ga_g", True)),
          ("Shooting %", f"{r.sh_pct:.1%}", rank("sh_pct")), ("Save %", f"{r.sv_pct:.3f}", rank("sv_pct")),
@@ -41,7 +40,7 @@ for cc, (a, b, s) in zip(k, cards):
     with cc:
         P.stat_card(a, b, sub=s)
 
-tabs = st.tabs(["Game log", "Roster production", "Team stats & ranks", "Splits", "History"])
+tabs = st.tabs(["Game log", "Recent form", "Season trend", "Roster production", "Team stats & ranks", "Splits", "History"])
 tg = D.team_games()
 mine = tg[(tg.team == team) & (tg.season == season) & (tg.playoffs == po)].sort_values("date")
 with tabs[0]:
@@ -58,6 +57,7 @@ with tabs[0]:
     if ev and ev.selection and ev.selection.rows:
         gid = int(mine.game_id.iloc[ev.selection.rows[0]])
         P.link_to("game", "Open this game in Game Center", game=gid)
+    P.download(out.drop(columns=" "), f"game_log_{team}_{season}", key="tp_csv_log")
     if len(mine) > 1:
         d = mine.assign(n=range(1, len(mine) + 1), roll=mine.margin.rolling(4, min_periods=1).mean())
         bars = alt.Chart(d).mark_bar().encode(x=alt.X("n:O", title="Game"), y=alt.Y("margin:Q", title="Goal margin"),
@@ -66,7 +66,74 @@ with tabs[0]:
         line = alt.Chart(d).mark_line(color="#1d1d1b").encode(x="n:O", y="roll:Q")
         st.altair_chart((bars + line).properties(height=220), width="stretch")
         st.caption("Bars: each game's margin. Line: 4-game rolling average.")
+
+NUM2 = st.column_config.NumberColumn(format="%.2f")
 with tabs[1]:
+    c = st.columns([1.4, 3])
+    nwin = c[0].segmented_control("Window", ["Last 5", "Last 10"], default="Last 5", key="tp_win") or "Last 5"
+    nn = int(nwin.split()[-1])
+    win = mine.tail(nn)
+    if win.empty:
+        st.info("No games yet.")
+    else:
+        WCOLS = [("GF", "gf"), ("GA", "ga"), ("Margin", "margin"), ("SOG", "sog"), ("SOG against", "sog_o"), ("LB", "lb"),
+                 ("LB against", "lb_o"), ("TO", "to"), ("CTO", "cto"), ("PIM", "pim"), ("PPG", "ppg"), ("PPG against", "ppg_o")]
+        rows_ = pd.DataFrame({"Game": [f"{d:%b %d} {'vs' if h else '@'} {o}" for d, h, o in zip(win.date, win.home, win.opp)],
+                              "Result": [f"{'W' if w else 'L'} {int(a)}-{int(b)}{' OT' if ot else ''}" for w, a, b, ot in
+                                         zip(win.win, win.gf, win.ga, win.ot)],
+                              **{k_: win[c_].to_numpy() for k_, c_ in WCOLS}})
+        tot = {"Game": f"{nwin} total", "Result": f"{int(win.win.sum())}-{int(len(win) - win.win.sum())}",
+               **{k_: win[c_].sum() for k_, c_ in WCOLS}}
+        avg = {"Game": f"{nwin} average", "Result": f"{win.win.mean():.0%} won", **{k_: win[c_].mean() for k_, c_ in WCOLS}}
+        sea = {"Game": "Season average", "Result": f"{mine.win.mean():.0%} won", **{k_: mine[c_].mean() for k_, c_ in WCOLS}}
+        wt = pd.concat([rows_, pd.DataFrame([tot, avg, sea])], ignore_index=True)
+        st.dataframe(wt, hide_index=True, width="stretch", height=35 * (len(wt) + 1) + 3,
+                     column_config={k_: st.column_config.NumberColumn(format="%.1f") for k_, _ in WCOLS})
+        P.download(wt, f"recent_form_{team}_{season}_{nwin}", key="tp_csv_win")
+        wa = D.team_agg(win.assign(team=team), ["team"]).iloc[0]
+        cmp_ = [("Record", f"{int(wa.w)}-{int(wa.l)}", f"season {int(r.w)}-{int(r.l)}"),
+                ("Goals for / game", f"{wa.gf_g:.2f}", f"{wa.gf_g - r.gf_g:+.2f} vs season"),
+                ("Goals against / game", f"{wa.ga_g:.2f}", f"{wa.ga_g - r.ga_g:+.2f} vs season"),
+                ("Shooting %", f"{wa.sh_pct:.1%}" if pd.notna(wa.sh_pct) else "—",
+                 f"{(wa.sh_pct - r.sh_pct) * 100:+.1f} pts vs season" if pd.notna(wa.sh_pct) else ""),
+                ("Save %", f"{wa.sv_pct:.3f}" if pd.notna(wa.sv_pct) else "—",
+                 f"{wa.sv_pct - r.sv_pct:+.3f} vs season" if pd.notna(wa.sv_pct) else ""),
+                ("Loose-ball share", f"{wa.lb_share:.1%}" if pd.notna(wa.lb_share) else "—",
+                 f"{(wa.lb_share - r.lb_share) * 100:+.1f} pts vs season" if pd.notna(wa.lb_share) else "")]
+        kk = P.ui.flow(6, 140, key="tp_win_cards")
+        for cc, (a_, b_, s_) in zip(kk, cmp_):
+            with cc:
+                P.stat_card(a_, b_, sub=s_)
+        st.caption(f"The team's last {min(nn, len(mine))} games of {D.season_label(season)} "
+                   f"({'playoffs' if po else 'regular season'}), with totals, per-game averages and the season average.")
+with tabs[2]:
+    TREND = {"Goal margin": ("margin", "{:+.1f}"), "Goals for": ("gf", "{:.1f}"), "Goals against": ("ga", "{:.1f}"),
+             "Shots on goal": ("sog", "{:.1f}"), "Shots on goal against": ("sog_o", "{:.1f}"), "Loose balls": ("lb", "{:.1f}"),
+             "Caused turnovers": ("cto", "{:.1f}"), "Turnovers": ("to", "{:.1f}"), "Penalty minutes": ("pim", "{:.1f}")}
+    c = st.columns([2.4, 1.4])
+    ts_stat = c[0].selectbox("Stat", list(TREND), key="tp_trend")
+    roll = c[1].segmented_control("Line", ["4-game", "Season to date"], default="4-game", key="tp_trend_line") or "4-game"
+    col_ = TREND[ts_stat][0]
+    d = mine.dropna(subset=[col_])
+    if len(d) < 2:
+        st.info("Not enough games for a trend yet.")
+    else:
+        d = d.assign(n=range(1, len(d) + 1), label=d.date.dt.strftime("%b %d"), opp_=d.opp,
+                     line=(d[col_].rolling(4, min_periods=1).mean() if roll == "4-game" else d[col_].expanding().mean()))
+        lgm = tg[(tg.season == season) & (tg.playoffs == po)][col_].mean()
+        pts_ = alt.Chart(d).mark_circle(size=55, color=D.color(team), opacity=.55).encode(
+            x=alt.X("n:Q", title="Game"), y=alt.Y(f"{col_}:Q", title=ts_stat), tooltip=["label", "opp_", col_])
+        ln = alt.Chart(d).mark_line(color=D.color(team), strokeWidth=2.5).encode(x="n:Q", y="line:Q")
+        rule = alt.Chart(pd.DataFrame({"v": [lgm]})).mark_rule(strokeDash=[4, 4], color="#999").encode(y="v:Q")
+        st.altair_chart((rule + pts_ + ln).properties(height=300), width="stretch")
+        st.caption(f"Dots: each game. Line: {'4-game rolling' if roll == '4-game' else 'season-to-date'} average. "
+                   f"Dashed: league average per team-game ({lgm:.1f}).")
+        rec = mine.assign(n=range(1, len(mine) + 1), wpct=mine.win.expanding().mean())
+        st.altair_chart(alt.Chart(rec).mark_area(color=D.color(team), opacity=.25, line={"color": D.color(team)}).encode(
+            x=alt.X("n:Q", title="Game"), y=alt.Y("wpct:Q", title="Win % to date", axis=alt.Axis(format="%"),
+                                                  scale=alt.Scale(domain=[0, 1])),
+            tooltip=["n", alt.Tooltip("wpct:Q", format=".0%")]).properties(height=160), width="stretch")
+with tabs[3]:
     ps = D.player_seasons(po)
     ps = ps[(ps.season == season) & ps.team.str.split("/").apply(lambda t: team in t)]
     pg = D.player_games()
@@ -92,6 +159,7 @@ with tabs[1]:
     if ev and ev.selection and ev.selection.rows:
         pid = int(roster.player.iloc[ev.selection.rows[0]])
         P.link_to("players", f"Profile: {D.name_of(pid)}", player=pid)
+    P.download(out, f"roster_{team}_{season}", key="tp_csv_roster")
     gs = D.goalie_seasons(po)
     gt = D.goalie_games()
     gt = gt[(gt.team == team) & (gt.season == season) & (gt.playoffs == po)].groupby("player").agg(
@@ -109,7 +177,7 @@ with tabs[1]:
     sh = (sh / sh.sum()).reindex(["F", "T", "D"]).fillna(0)
     st.caption("Share of team goals by position: " + " · ".join(f"{D.POS_NAME[p]} {sh.g[p]:.0%}" for p in sh.index)
                + " — loose balls: " + " · ".join(f"{D.POS_NAME[p]} {sh.lb[p]:.0%}" for p in sh.index))
-with tabs[2]:
+with tabs[4]:
     METRICS = [("Goals for / game", "gf_g", False, "{:.2f}"), ("Goals against / game", "ga_g", True, "{:.2f}"),
                ("Goal difference / game", "diff_g", False, "{:+.2f}"), ("Shots on goal / game", "sog_g", False, "{:.1f}"),
                ("Shots on goal against / game", "sog_a_g", True, "{:.1f}"), ("Shot share", "sog_share", False, "{:.1%}"),
@@ -131,9 +199,10 @@ with tabs[2]:
                      "Best": TEAM_NAME.get(col.idxmin() if low else col.idxmax(), "")})
     out = pd.DataFrame(rows)
     st.dataframe(out, hide_index=True, width="stretch", height=35 * (len(out) + 1) + 3)
+    P.download(out, f"team_stats_{team}_{season}", key="tp_csv_ranks")
     if missing:
         st.caption("Not recorded this season: " + ", ".join(missing) + ".")
-with tabs[3]:
+with tabs[5]:
     def split(df, name):
         if df.empty:
             return None
@@ -149,12 +218,13 @@ with tabs[3]:
     st.dataframe(sp, hide_index=True, width="stretch", column_config={
         "GF/G": st.column_config.NumberColumn(format="%.2f"), "GA/G": st.column_config.NumberColumn(format="%.2f"),
         "SOG/G": st.column_config.NumberColumn(format="%.1f"), "SH%": P.PCT, "SV%": st.column_config.NumberColumn(format="%.3f")})
+    P.download(sp, f"splits_{team}_{season}", key="tp_csv_splits")
     vs = mine.groupby("opp").agg(gp=("game_id", "size"), w=("win", "sum"), gf=("gf", "mean"), ga=("ga", "mean")).reset_index()
     st.markdown("##### By opponent")
     P.table(pd.DataFrame({"Opponent": vs.opp.map(lambda t: TEAM_NAME.get(t, t)), "GP": vs.gp,
                           "W-L": vs.w.astype(int).astype(str) + "-" + (vs.gp - vs.w).astype(int).astype(str),
                           "GF/G": vs.gf.round(2), "GA/G": vs.ga.round(2), "_t": vs.opp}), {"_t": None}, logo_team="_t")
-with tabs[4]:
+with tabs[6]:
     h = ts[ts.team == team].sort_values("season")
     if len(h):
         hh = h.assign(label=h.season.map(D.season_label))
@@ -162,8 +232,10 @@ with tabs[4]:
         st.altair_chart((ch.mark_bar(color=D.color(team), opacity=.85).encode(y=alt.Y("diff_g:Q", title="Goal difference / game"),
                                                                              tooltip=["label", "w", "l", alt.Tooltip("diff_g:Q", format="+.2f")]))
                         .properties(height=240), width="stretch")
-        st.dataframe(pd.DataFrame({"Season": hh.label, "GP": hh.gp, "W": hh.w, "L": hh.l, "W%": hh.win_pct, "GF/G": hh.gf_g,
-                                   "GA/G": hh.ga_g, "SH%": hh.sh_pct, "SV%": hh.sv_pct}).iloc[::-1], hide_index=True, width="stretch",
+        hist_ = pd.DataFrame({"Season": hh.label, "GP": hh.gp, "W": hh.w, "L": hh.l, "W%": hh.win_pct, "GF/G": hh.gf_g,
+                              "GA/G": hh.ga_g, "SH%": hh.sh_pct, "SV%": hh.sv_pct}).iloc[::-1]
+        P.download(hist_, f"history_{team}", key="tp_csv_hist")
+        st.dataframe(hist_, hide_index=True, width="stretch",
                      column_config={"W%": P.PCT, "SH%": P.PCT, "SV%": st.column_config.NumberColumn(format="%.3f"),
                                     "GF/G": st.column_config.NumberColumn(format="%.2f"), "GA/G": st.column_config.NumberColumn(format="%.2f")})
         poh = D.team_seasons(True)

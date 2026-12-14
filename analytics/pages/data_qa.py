@@ -42,6 +42,7 @@ cov = pd.DataFrame(rows).iloc[::-1]
 st.dataframe(cov, hide_index=True, width="stretch", height=min(700, 35 * (len(cov) + 1) + 3),
              column_config={c: st.column_config.ProgressColumn(format="percent", min_value=0, max_value=1)
                             for c in ["Box score", "Goalie lines", "Goal log", "Penalty log", "Blocks recorded", "Faceoffs recorded"]})
+P.download(cov, "data_coverage", key="qa_csv")
 
 P.section("Consistency checks", "Each row is a test that should be close to 100%.")
 pg_goals = pg.groupby(["game_id", "team"]).g.sum()

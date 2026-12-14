@@ -12,9 +12,8 @@ from nll.brand import LOGO, TEAM_NAME
 
 P.init_page("Team styles", "Team identity: pace, shot volume, finishing, loose-ball work, ball pressure, discipline "
             "and shot suppression, as percentiles within a season.", kicker="Teams")
-c = st.columns([1, 1.4, 3])
-season = P.season_picker(container=c[0], key="ts_season")
-po = P.scope_picker(key="ts_scope", container=c[1])
+season = P.season_picker(key="ts_season")
+po = P.scope_picker(key="ts_scope")
 t = D.team_seasons(po)
 t = t[t.season == season].copy()
 if t.empty:

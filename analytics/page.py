@@ -1,6 +1,7 @@
 """Page setup shared by every Analytics page: design system, sidebar, cross-page selection, small widgets."""
 from __future__ import annotations
 
+import os
 import sys
 from html import escape
 from pathlib import Path
@@ -55,9 +56,9 @@ EXTRA_CSS = """
 def init_page(title: str, sub: str = "", kicker: str = ""):
     ui.setup()
     st.markdown(EXTRA_CSS, unsafe_allow_html=True)
+    _sidebar_top()
     if title:
         ui.header(title, sub=sub, kicker=kicker, meta=fresh())
-    _sidebar_footer()
 
 
 def fresh() -> str:
@@ -70,11 +71,96 @@ def fresh() -> str:
     return ui.fresh(t.tz_convert(dt.datetime.now().astimezone().tzinfo).tz_localize(None).isoformat())
 
 
-def _sidebar_footer():
+DEFAULT_PROJECTIONS_URL = "https://nll-projections.streamlit.app"
+
+
+def projections_url() -> str:
+    """Projections app URL: secret `projections_url`, else env var, else the public app."""
+    try:
+        v = st.secrets.get("projections_url")
+        if v:
+            return str(v)
+    except Exception:  # noqa: BLE001  (no secrets file)
+        pass
+    return os.environ.get("projections_url") or os.environ.get("PROJECTIONS_URL") or DEFAULT_PROJECTIONS_URL
+
+
+def _sidebar_top():
+    """Sidebar: link to the Projections app, a Filters block the pickers fill, the current selection, data note."""
     m = D.meta()
     with st.sidebar:
+        st.page_link(projections_url(), label="NLL Projections app", icon=":material/open_in_new:",
+                     help="Game and player projections, in a separate app")
+        st.session_state["_sb_filters"] = st.container()
+        st.session_state["_sb_filters_hdr"] = False
+        st.session_state["_sb_sel"] = st.empty()
+        _render_selection()
+        st.button("Clear selection", key="sb_clear", on_click=clear_selection, width="stretch",
+                  help="Forget the player, team and game carried between pages (season and games filters stay)")
         st.caption(f"nllstats.com snapshot {m.get('nllstats_stamp', '?')} · official nll.com box scores for recent "
                    "games · stats only, no projections")
+
+
+def _filters():
+    """The sidebar Filters container for this run (falls back to the sidebar itself)."""
+    c = st.session_state.get("_sb_filters")
+    if c is None:
+        return st.sidebar
+    if not st.session_state.get("_sb_filters_hdr"):
+        c.markdown("**Filters**")
+        st.session_state["_sb_filters_hdr"] = True
+    return c
+
+
+def _render_selection():
+    ph = st.session_state.get("_sb_sel")
+    if ph is None:
+        return
+    bits = []
+    s = st.session_state.get("sel_season")
+    if s is not None:
+        try:
+            bits.append(f"Season: {D.season_label(int(s))}")
+        except (TypeError, ValueError):
+            pass
+    if st.session_state.get("sel_po") is not None:
+        bits.append("Games: " + ("Playoffs" if st.session_state["sel_po"] else "Regular season"))
+    t = st.session_state.get("sel_team")
+    if t:
+        bits.append(f"Team: {TEAM_NAME.get(t, t)}")
+    p = st.session_state.get("sel_player")
+    if p is not None:
+        bits.append(f"Player: {D.name_of(p)}")
+    g = st.session_state.get("sel_game")
+    if g is not None:
+        bits.append(f"Game: {_game_label(g)}")
+    with ph.container():
+        st.caption("**Current selection**" + ("".join(f"  \n{escape(b)}" for b in bits) if bits else "  \nnone yet"))
+
+
+def _game_label(gid) -> str:
+    try:
+        g = D.games().set_index("game_id").loc[int(gid)]
+        return f"{g.away} at {g.home}, {g.date:%b %d %Y}"
+    except Exception:  # noqa: BLE001
+        return str(gid)
+
+
+SEL_WIDGETS = "_sel_widgets"      # widget keys that hold a player/team/game choice, wiped by Clear selection
+
+
+def _register(key: str):
+    st.session_state.setdefault(SEL_WIDGETS, set()).add(key)
+
+
+def clear_selection():
+    for k in ("sel_player", "sel_team", "sel_game"):
+        st.session_state.pop(k, None)
+    for k in list(st.session_state.get(SEL_WIDGETS, set())):
+        st.session_state.pop(k, None)
+    st.session_state[SEL_WIDGETS] = set()
+    for k in ("player", "team", "game"):
+        _qp(k, None)
 
 
 def section(title: str, note: str = ""):
@@ -132,7 +218,10 @@ def _qp(key, value):
 
 
 def select(kind: str, value):
+    changed = st.session_state.get(f"sel_{kind}") != value
     st.session_state[f"sel_{kind}"] = value
+    if changed:
+        _render_selection()
 
 
 def selected(kind: str, default=None):
@@ -158,38 +247,64 @@ def index_of(options, value, fallback: int = 0) -> int:
         return fallback
 
 
-def season_picker(label="Season", key="season", options=None, container=st):
+def season_picker(label="Season", key="season", options=None, container=None):
+    """Season filter. Lives in the sidebar by default and is remembered across pages."""
     opts = options or D.seasons()
     cur = selected("season")
     try:
         cur = int(cur) if cur is not None else None
     except ValueError:
         cur = None
-    s = container.selectbox(label, opts, index=index_of(opts, cur), format_func=D.season_label, key=key)
+    s = (container or _filters()).selectbox(label, opts, index=index_of(opts, cur), format_func=D.season_label, key=key)
     select("season", s)
     return s
 
 
-def team_picker(season: int | None = None, label="Team", key="team", container=st, teams=None):
+def team_picker(season: int | None = None, label="Team", key="team", container=None, teams=None):
+    """Team filter (sidebar by default); the choice carries to every page that shows one team."""
     opts = teams or (D.teams_in(season) if season else sorted(TEAM_NAME, key=lambda t: TEAM_NAME[t]))
-    t = container.selectbox(label, opts, index=index_of(opts, selected("team")), format_func=lambda x: TEAM_NAME.get(x, x),
-                            key=key)
+    t = (container or _filters()).selectbox(label, opts, index=index_of(opts, selected("team")),
+                                            format_func=lambda x: TEAM_NAME.get(x, x), key=key)
+    _register(key)
     select("team", t)
     return t
 
 
-def scope_picker(key="scope", container=st) -> bool:
-    """Regular season (False) or playoffs (True)."""
-    v = container.segmented_control("Games", ["Regular season", "Playoffs"], default="Regular season", key=key)
-    return v == "Playoffs"
+def scope_picker(key="scope", container=None) -> bool:
+    """Regular season (False) or playoffs (True); sidebar by default, remembered across pages."""
+    dflt = "Playoffs" if st.session_state.get("sel_po") else "Regular season"
+    v = (container or _filters()).segmented_control("Games", ["Regular season", "Playoffs"], default=dflt, key=key)
+    po = v == "Playoffs"
+    select("po", po)
+    return po
+
+
+def window_picker(key: str, options=None, container=None, label="Time frame") -> str:
+    """Season / Career / Last 5 / Last 10 (games of the chosen season)."""
+    opts = options or D.SCOPES
+    v = (container or st).segmented_control(label, opts, default=opts[0], key=key,
+                                            help="Last 5 / Last 10 = each player's or team's last games of the season chosen")
+    return v or opts[0]
+
+
+def download(df: pd.DataFrame, name: str, key: str | None = None, container=None):
+    """Small 'Download CSV' button for a table (logo and hidden helper columns dropped)."""
+    if df is None or len(df) == 0:
+        return
+    out = df.drop(columns=[c for c in df.columns if str(c).strip() == "" or str(c).startswith("_")], errors="ignore")
+    fn = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in name.lower()).strip("_") or "table"
+    (container or st).download_button("Download CSV", out.to_csv(index=False).encode("utf-8"), file_name=f"nll_{fn}.csv",
+                                      mime="text/csv", key=key or f"dl_{fn}", icon=":material/download:", on_click="ignore",
+                                      type="tertiary")
 
 
 LOGO_CFG = st.column_config.ImageColumn(" ", width=40)
 PCT = st.column_config.NumberColumn(format="percent")
 
 
-def table(df: pd.DataFrame, cfg: dict | None = None, height: int | None = None, logo_team: str | None = None, **kw):
-    """st.dataframe with an optional team-logo column first."""
+def table(df: pd.DataFrame, cfg: dict | None = None, height: int | None = None, logo_team: str | None = None,
+          csv: str | None = None, **kw):
+    """st.dataframe with an optional team-logo column first; csv=name adds a Download CSV button under it."""
     cfg = dict(cfg or {})
     df = df.copy()
     for c, v in cfg.items():      # percent columns: one decimal (82.1%, not 82.13%)
@@ -199,4 +314,7 @@ def table(df: pd.DataFrame, cfg: dict | None = None, height: int | None = None, 
         df = D.logo_col(df, logo_team)
         cfg[" "] = LOGO_CFG
     h = height if height is not None else min(620, ui.fit_height(len(df)))
-    return st.dataframe(df, hide_index=True, width="stretch", height=h, column_config=cfg, **kw)
+    ev = st.dataframe(df, hide_index=True, width="stretch", height=h, column_config=cfg, **kw)
+    if csv:
+        download(df, csv)
+    return ev

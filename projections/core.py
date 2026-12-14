@@ -32,15 +32,16 @@ POS_ORDER = {"F": 0, "T": 1, "D": 2, "G": 3}
 LONG_POS = {"F": "Forward", "T": "Transition", "D": "Defence", "G": "Goalie"}
 POS_HELP = "F forward · T transition · D defence · G goalie"
 SHORT = {"pts": "PTS", "g": "G", "a": "A", "sog": "SOG", "lb": "LB", "cto": "CTO", "to": "TO", "pim": "PIM",
-         "sv": "SV", "ga": "GA"}
+         "fow": "FOW", "sv": "SV", "ga": "GA"}
 LONG = {"pts": "Points", "g": "Goals", "a": "Assists", "sog": "Shots on goal", "lb": "Loose balls",
-        "cto": "Caused turnovers", "to": "Turnovers", "pim": "Penalty minutes", "sv": "Saves", "ga": "Goals allowed"}
+        "cto": "Caused turnovers", "to": "Turnovers", "pim": "Penalty minutes", "fow": "Faceoff wins", "sv": "Saves",
+        "ga": "Goals allowed"}
 LINEUP_SOURCE = {"override": "Your lineup", "last game": "Last game, updated for roster and injury report",
                  "actual": "Players who dressed"}
 # prop columns "oX.5 STAT" -> (stat, k) = P(stat >= k)
 PROPS = {f"o{k - 0.5:g} {SHORT[s]}": (s, k) for s, ks in {
     "pts": (2, 3, 4, 5, 6, 7, 8), "g": (1, 2, 3, 4), "a": (1, 2, 3, 4, 5), "sog": (3, 4, 5, 6, 7, 8, 10),
-    "lb": (3, 4, 5, 6, 7), "cto": (1, 2)}.items() for k in ks}
+    "lb": (3, 4, 5, 6, 7), "cto": (1, 2), "fow": (5, 7, 9, 11, 13, 15)}.items() for k in ks}
 VIEWS = {
     "Overview": ["PTS", "G", "A", "SOG", "LB", "o2.5 PTS", "o4.5 PTS", "o0.5 G", "o1.5 G", "o1.5 A", "o4.5 SOG"],
     "Scoring": ["PTS", "G", "A", "o1.5 PTS", "o2.5 PTS", "o3.5 PTS", "o4.5 PTS", "o5.5 PTS", "o6.5 PTS", "o0.5 G", "o1.5 G",
@@ -48,6 +49,7 @@ VIEWS = {
     "Shooting": ["G", "SOG", "Sh%", "o2.5 SOG", "o3.5 SOG", "o4.5 SOG", "o5.5 SOG", "o6.5 SOG", "o7.5 SOG", "o9.5 SOG"],
     "Defence & possession": ["LB", "CTO", "TO", "PIM", "o2.5 LB", "o3.5 LB", "o4.5 LB", "o5.5 LB", "o6.5 LB", "o0.5 CTO",
                              "o1.5 CTO"],
+    "Faceoffs": ["FOW", "Draws", "FO%", "o4.5 FOW", "o6.5 FOW", "o8.5 FOW", "o10.5 FOW", "o12.5 FOW", "o14.5 FOW"],
 }
 ID_COLS = ["Team", "Pos", "Player"]
 
@@ -88,7 +90,7 @@ def team_name(t) -> str:
 # ---------------------------------------------------------------- data + caching
 def _code_version() -> str:
     h = hashlib.md5()
-    for f in [ROOT / "projections_app.py", ROOT / "projections" / "core.py", *sorted((ROOT / "nll").glob("*.py"))]:
+    for f in [ROOT / "projections_app.py", *sorted((ROOT / "projections").glob("*.py")), *sorted((ROOT / "nll").glob("*.py"))]:
         try:
             h.update(f.read_bytes())
         except OSError:
@@ -279,6 +281,26 @@ def project(day: str, row, home: str, away: str, neutral: bool = False, n_sims: 
                     ov_key(), ver(), n_sims)
 
 
+@st.cache_data(max_entries=6, show_spinner="Simulating the game (keeping every simulation for parlays)…")
+def _project_draws(date: str, home: str, away: str, game_id, use_actual: bool, neutral: bool, ovk: str, v: str,
+                   n_sims: int = N_SIMS) -> dict:
+    c, lock = _ctx(date, v)
+    with lock:
+        return c.game(home, away, json.loads(ovk), n_sims=n_sims, game_id=game_id, use_actual=use_actual,
+                      neutral=neutral, keep_draws=True)
+
+
+def project_draws(day: str, row, home: str, away: str, neutral: bool = False) -> dict:
+    """Same projection as project() (same seed and inputs, so identical numbers) plus every simulation."""
+    gid = None
+    final = False
+    if row is not None:
+        gid = int(row.game_id) if pd.notna(row.game_id) else None
+        final = bool(row.final)
+    return _project_draws(str(day)[:10], home, away, gid, final and use_actual_mode() and gid is not None, neutral,
+                          ov_key(), ver())
+
+
 def day_projections(day: str) -> list[tuple]:
     g = schedule()
     g = g[g.date == pd.Timestamp(day)]
@@ -337,13 +359,21 @@ def player_table(p: pd.DataFrame) -> pd.DataFrame:
         if s in q and s not in ("sv", "ga"):
             out[lab] = q[s]
     out["Sh%"] = q.g / q.sog.clip(lower=1e-6) * 100
+    if "foa" in q:
+        taker = q.fow_lad.map(lambda x: isinstance(x, (list, str, np.ndarray))) if "fow_lad" in q else q.foa > 0
+        out["Draws"] = q.foa.where(taker)
+        out["FO%"] = (q.fo_pct * 100).where(taker)
+        out["FOW"] = q.fow.where(taker)
     for h, (s, k) in PROPS.items():
-        out[h] = [ge(x, k) for x in q[f"{s}_lad"]] if f"{s}_lad" in q else np.nan
+        out[h] = [ge(x, k) if x is not None and not (isinstance(x, float) and np.isnan(x)) else np.nan
+                  for x in q[f"{s}_lad"]] if f"{s}_lad" in q else np.nan
     return out.reset_index(drop=True)
 
 
 def show(t: pd.DataFrame, view: str | None = None, height="auto", key=None):
     t = t.copy()
+    if view == "Faceoffs" and "Draws" in t:
+        t = t[t.Draws.notna()].sort_values("FOW", ascending=False)
     if view:
         t = t[[c for c in ID_COLS if c in t] + [c for c in VIEWS[view] if c in t]]
     else:
@@ -352,9 +382,12 @@ def show(t: pd.DataFrame, view: str | None = None, height="auto", key=None):
     t, cfg = pct_cols(t, pcols)
     for c in pcols:
         s_, k_ = PROPS[c]
-        cfg[c]["help"] = f"True probability of {k_}+ {LONG[s_].lower()} (over {k_ - 0.5:g})"
+        cfg[c]["help"] = f"True probability of the over on {k_ - 0.5:g} {LONG[s_].lower()}"
     cfg |= {c: st.column_config.NumberColumn(c, format="%.2f", width="small") for c in SHORT.values() if c in t}
     cfg["Sh%"] = st.column_config.NumberColumn("Sh%", format="%.1f", width="small", help="Projected shooting %")
+    cfg["Draws"] = st.column_config.NumberColumn("Draws", format="%.1f", width="small", help="Projected faceoffs taken")
+    cfg["FO%"] = st.column_config.NumberColumn("FO%", format="%.1f", width="small",
+                                               help="Projected faceoff win % tonight (his FO% vs the opposing taker)")
     cfg["Team"] = st.column_config.TextColumn("Team", width=50, pinned=True)
     cfg["Pos"] = st.column_config.TextColumn("Pos", width=44, pinned=True, help=POS_HELP)
     cfg["Player"] = st.column_config.TextColumn("Player", width=170, pinned=True)
@@ -366,7 +399,8 @@ def show(t: pd.DataFrame, view: str | None = None, height="auto", key=None):
 
 def view_picker(key: str) -> str:
     return st.segmented_control("View", list(VIEWS), default="Overview", key=key,
-                                help="Which stats to show. oX.5 = true probability of the over.") or "Overview"
+                                help="Which stats to show. oX.5 = true probability of the over. Faceoffs: the "
+                                     "dressed faceoff takers only.") or "Overview"
 
 
 # ---------------------------------------------------------------- game board (sportsbook card)
@@ -446,7 +480,18 @@ def alt_lines(pr: dict):
     st.caption("Full-game lines (overtime counts). Team totals are regulation goals.")
 
 
+def analytics_url() -> str:
+    import os
+    try:
+        v = st.secrets.get("analytics_url")
+    except Exception:  # noqa: BLE001 - no secrets file locally
+        v = None
+    return v or os.environ.get("ANALYTICS_URL") or os.environ.get("analytics_url") or "https://nll-analytics.streamlit.app"
+
+
 def sidebar_status():
+    st.sidebar.page_link(analytics_url(), label="NLL Analytics app", icon=":material/open_in_new:",
+                         help="Stats only: league, teams, players, GAR ratings (opens the companion app)")
     n = n_overrides()
     where = "shared gist" if store.backend() == "gist" else "this computer"
     st.sidebar.caption(f"{'🎛️ ' + str(n) + ' override' + ('s' if n != 1 else '') + ' active · ' if n else ''}"

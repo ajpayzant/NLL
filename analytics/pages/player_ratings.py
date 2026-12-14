@@ -65,6 +65,7 @@ with t_board:
         pid = int(d.player.iloc[ev.selection.rows[0]])
         P.select("player", pid)
         P.link_to("players", f"Profile: {D.name_of(pid)}", player=pid)
+    P.download(out, f"gar_{season}", key="pr_csv")
     st.caption(f"{len(d)} players with {min_g}+ games (goalies: starts). Each component is goals per game; GAR/g is their "
                "sum minus the position's replacement level (20th percentile of regulars over three seasons). Goalies get half "
                "the result of every shot on goal, shooters the other half, so no goal counts twice.")
@@ -117,10 +118,11 @@ with t_career:
     srt = c[2].radio("Sort by", ["GAR", "GAR/g"], horizontal=True, key="pr_car_sort")
     x = car[(car.gp >= mg) & car.pos.isin(pos)].sort_values("gar" if srt == "GAR" else "gar_g", ascending=False).head(200)
     x["name"] = x.player.map(D.names())
-    st.dataframe(pd.DataFrame({"Player": x.name, "Pos": x.pos, "Seasons": x.seasons,
-                               "Span": x["first"].map(D.season_label) + " to " + x["last"].map(D.season_label),
-                               "GP": x.gp, "GAR": x.gar, "GAR/g": x.gar_g}), hide_index=True, width="stretch", height=560,
-                 column_config=CFG)
+    car_out = pd.DataFrame({"Player": x.name, "Pos": x.pos, "Seasons": x.seasons,
+                            "Span": x["first"].map(D.season_label) + " to " + x["last"].map(D.season_label),
+                            "GP": x.gp, "GAR": x.gar, "GAR/g": x.gar_g})
+    st.dataframe(car_out, hide_index=True, width="stretch", height=560, column_config=CFG)
+    P.download(car_out, "gar_career", key="pr_car_csv")
     st.caption("Career since 2005-06 (the first season with full player game lines). Each season measured against its own "
                "replacement level.")
 

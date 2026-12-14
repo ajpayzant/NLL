@@ -43,13 +43,13 @@ def build(seasons, n_sims=4000):
                               p_fav_cover=mk["p_fav_cover"], home_goalie=pr["lineups"][r.home]["goalie_name"],
                               away_goalie=pr["lineups"][r.away]["goalie_name"]))
                 p = pr["players"].copy()
-                keep = ["player", "Player", "Team", "Opp", "Pos", "pts", "g", "a", "sog", "lb", "cto", "sv", "ga"]
+                keep = ["player", "Player", "Team", "Opp", "Pos", "pts", "g", "a", "sog", "lb", "cto", "fow", "foa", "sv", "ga"]
                 p = p[[c for c in keep if c in p]].copy()
                 for s, ks in {"pts": (3, 5, 7), "g": (1, 2, 3, 4), "a": (2, 3, 4), "sog": (5, 8, 10), "lb": (4, 6)}.items():
                     for k in ks:
                         p[f"{s}_{k}"] = [PJ.M.ladder([0])[0] if False else (lad[k - 1] if isinstance(lad, list) and k <= len(lad) else 0.0)
                                          for lad in pr["players"][f"{s}_lad"]] if f"{s}_lad" in pr["players"] else None
-                for s in ("pts", "g", "a", "sog", "lb", "cto", "to", "pim", "sv", "ga"):   # balanced oX.5 line + its over price
+                for s in ("pts", "g", "a", "sog", "lb", "cto", "to", "pim", "fow", "sv", "ga"):   # balanced oX.5 line + its over price
                     if f"{s}_lad" in pr["players"]:
                         bl = [(PJ.M.balanced_line(l), l[int(PJ.M.balanced_line(l) - .5)]) if isinstance(l, list) and l
                               else (np.nan, np.nan) for l in pr["players"][f"{s}_lad"]]

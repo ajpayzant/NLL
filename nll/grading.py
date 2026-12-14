@@ -9,6 +9,8 @@ grade()     -- joins those final projections to box scores. Every prop priced (e
 
     data/prematch/{nll_id}_game.parquet   game markets at the final save
     data/prematch/{nll_id}.parquet        player / goalie means + ladders at the final save
+    data/prematch/history/{nll_id}.parquet  every save (compact: markets, goalies, lineups, overrides, top players),
+                                          for the Game page's Line history
     data/lake/graded_games.parquet        final pre-game game projections + results
     data/lake/graded_props.parquet        one row per player-stat (means, ladder rungs as columns; the backtest layout)
     data/lake/graded_lines.parquet        one row per priced prop (player, stat, line, p_over, actual, over)
@@ -19,17 +21,23 @@ grade()     -- joins those final projections to box scores. Every prop priced (e
 from __future__ import annotations
 
 import json
+import os
 import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from .paths import LAKE, PREMATCH
 
+HISTORY = Path(os.environ.get("NLL_HISTORY_DIR", PREMATCH / "history"))
+TOP_N = 30          # players whose means are kept in each history row
+
 # runner stats graded as props (goalie: saves, goals against)
-RUNNER = ["pts", "g", "a", "sog", "lb", "cto", "to", "pim"]
+RUNNER = ["pts", "g", "a", "sog", "lb", "cto", "to", "pim", "fow"]
 GOALIE = ["sv", "ga"]
-LADDERS = {"pts": (3, 5, 7), "g": (1, 2, 3, 4), "a": (2, 3, 4), "sog": (5, 8, 10), "lb": (4, 6)}   # backtest layout
+LADDERS = {"pts": (3, 5, 7), "g": (1, 2, 3, 4), "a": (2, 3, 4), "sog": (5, 8, 10), "lb": (4, 6),
+           "fow": (8, 10, 12, 14)}   # backtest layout
 
 
 def _lad(v):
@@ -91,8 +99,63 @@ def snapshot(window_h: float = 4.0, now: pd.Timestamp | None = None) -> int:
         P = P.assign(nll_id=r.nll_id, date=r.date, player_ov=P.player.astype(str).isin(pov), **meta)
         G.to_parquet(PREMATCH / f"{r.nll_id}_game.parquet")
         P.to_parquet(PREMATCH / f"{r.nll_id}.parquet")
+        append_history(r.nll_id, now, meta["minutes_before"], g, ov, r.home, r.away, src)
         print(f"snapshot: {r.away} @ {r.home} saved {meta['minutes_before']} min before start (overrides: {src})")
     return len(up)
+
+
+def _ov_summary(ov: dict, home: str, away: str, players: set) -> dict:
+    """The saved overrides that touch this game, compact and JSON-able."""
+    out = {}
+    for t in (home, away):
+        tv = (ov.get("teams") or {}).get(t) or {}
+        sv = ((ov.get("season") or {}).get("team") or {}).get(t) or {}
+        d = {k: tv[k] for k in ("scratch", "add", "goalie", "att", "def", "pos") if tv.get(k)}
+        d |= {f"season_{k}": sv[k] for k in ("att", "def") if sv.get(k)}
+        if d:
+            out[t] = d
+    pl = {k: v for k, v in (ov.get("players") or {}).items() if int(k) in players}
+    gs = {k: v for k, v in (ov.get("goalie_sv") or {}).items() if int(k) in players}
+    if pl:
+        out["players"] = pl
+    if gs:
+        out["goalie_sv"] = gs
+    return out
+
+
+def history_row(g: dict, ov: dict, home: str, away: str, taken_at, minutes_before, src: str = "") -> dict:
+    mk = g["markets"]
+    P = g["players"]
+    run = P[P.Pos != "G"]
+    top = run.nlargest(TOP_N, "pts")
+    return dict(taken_at=pd.Timestamp(taken_at).isoformat(), minutes_before=minutes_before, overrides_from=src,
+                xg_home=float(g["mu_h"]), xg_away=float(g["mu_a"]), p_home=float(mk["p_home"]), spread=float(mk["spread"]),
+                fav_home=bool(mk["fav_home"]), p_fav_cover=float(mk["p_fav_cover"]), total=float(mk["total"]),
+                p_over=float(mk["p_over"]), exp_total=float(mk["exp_total"]),
+                home_goalie=int(g["lineups"][home]["goalie"] or -1), away_goalie=int(g["lineups"][away]["goalie"] or -1),
+                home_goalie_name=g["lineups"][home]["goalie_name"], away_goalie_name=g["lineups"][away]["goalie_name"],
+                home_ids=json.dumps(sorted(int(p) for p in run[run.Team == home].player)),
+                away_ids=json.dumps(sorted(int(p) for p in run[run.Team == away].player)),
+                names=json.dumps({int(p): n for p, n in zip(P.player, P.Player)}),
+                overrides=json.dumps(_ov_summary(ov, home, away, set(int(x) for x in P.player)), sort_keys=True),
+                top=json.dumps({int(r.player): [round(float(r.pts), 2), round(float(r.g), 2), round(float(r.a), 2)]
+                                for r in top.itertuples()}))
+
+
+def append_history(nll_id, taken_at, minutes_before, g: dict, ov: dict, home: str, away: str, src: str = "") -> None:
+    """Add this save to the game's line history (the main prematch file is overwritten; this keeps every save)."""
+    HISTORY.mkdir(parents=True, exist_ok=True)
+    f = HISTORY / f"{nll_id}.parquet"
+    row = pd.DataFrame([history_row(g, ov, home, away, taken_at, minutes_before, src)])
+    if f.exists():
+        old = pd.read_parquet(f)
+        row = pd.concat([old, row], ignore_index=True)
+    row.to_parquet(f)
+
+
+def load_history(nll_id) -> pd.DataFrame:
+    f = HISTORY / f"{nll_id}.parquet"
+    return pd.read_parquet(f).sort_values("taken_at").reset_index(drop=True) if f.exists() else pd.DataFrame()
 
 
 def _results():

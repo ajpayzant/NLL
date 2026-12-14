@@ -135,6 +135,7 @@ for col, t in zip(cols, (away, home)):
         if ev and ev.selection and ev.selection.rows:
             pid = int(b.player.iloc[ev.selection.rows[0]])
             P.link_to("players", f"Profile: {nm.get(pid, pid)}", player=pid)
+        P.download(out, f"box_{gid}_{t}", key=f"gc_csv_{gid}_{t}")
         gb = gbox[gbox.team == t].copy()
         gb["Goalie"] = gb.player.map(nm)
         gb["MIN"] = (gb.sec.fillna(0) / 60).round(0).astype(int)
@@ -157,6 +158,7 @@ with l2:
         s["Assists"] = s.Assists.replace("", "Unassisted").fillna("Unassisted")
         st.dataframe(s[[" ", "Q", "time", "Team", "Scorer", "Assists", "Type", "Score"]].rename(columns={"time": "Time"}),
                      hide_index=True, width="stretch", height=min(560, 35 * (len(s) + 1) + 3), column_config={" ": P.LOGO_CFG})
+        P.download(s[["Q", "time", "Team", "Scorer", "Assists", "Type", "Score"]], f"scoring_{gid}", key=f"gc_csv_sc_{gid}")
 with r2:
     P.section("Penalties")
     if len(pn):

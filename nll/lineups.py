@@ -68,7 +68,7 @@ def project_lineup(team: str, asof, pg, gg, roster, RR, GR, inj, overrides: dict
         c = pool[~pool.player.isin(filled)].sort_values("pts", ascending=False)
         filled += [int(p) for p in c.player.head(need)]
     runners = keep + filled
-    if len(runners) > RUNNERS + 1:
+    if len(runners) > RUNNERS + 1 and not add:          # players the user added always dress
         runners = runners[:RUNNERS + 1]
     # goalie
     gh = gg[(gg.team == team) & (gg.date < asof)].sort_values(["date", "sec"])
