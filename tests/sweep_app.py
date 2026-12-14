@@ -1,8 +1,8 @@
 """Sweep the Projections app: every date on Slate / Game / Props / Lineups (every game on the date), every player on
 Player, every team on Teams, every season on Results / Leaders / Team stats. Reports every exception.
 
-    python research/sweep_app.py                 # all
-    python research/sweep_app.py players         # one section (LO/HI env vars chunk the player list)
+    python tests/sweep_app.py                 # all
+    python tests/sweep_app.py players         # one section (LO/HI env vars chunk the player list)
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ FAILS: list[tuple] = []
 
 def app(page, state=None):
     os.environ["APP_PAGE"] = page
-    at = AppTest.from_file(str(ROOT / "app" / "nll_app.py"), default_timeout=900)
+    at = AppTest.from_file(str(ROOT / "projections_app.py"), default_timeout=900)
     for k, v in (state or {}).items():
         at.session_state[k] = v
     at.run()
@@ -49,7 +49,7 @@ def sb(at, key=None, label=None, sidebar=False):
 
 
 def dates():
-    sys.path.insert(0, str(ROOT / "app"))
+    sys.path.insert(0, str(ROOT / "projections"))
     at = app("slate")
     return list(sb(at, key="day", sidebar=True).options), at
 

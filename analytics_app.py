@@ -2,7 +2,7 @@
 
     streamlit run analytics_app.py
 
-The stats companion to the Projections app (app/nll_app.py), laid out like the PLL Analytics app. Pages live in
+The stats companion to the Projections app (projections_app.py), laid out like the PLL Analytics app. Pages live in
 analytics/pages/; shared loaders in analytics/data.py, the player rating in analytics/ratings.py.
 """
 from __future__ import annotations

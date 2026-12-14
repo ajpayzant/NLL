@@ -9,10 +9,10 @@ import pandas as pd
 import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[1]
-for p in (ROOT, ROOT / "app"):
+for p in (ROOT, ROOT / "projections"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
-import ui  # noqa: E402  (app/ui.py: the same design system as the PLL tools)
+import ui  # noqa: E402  (projections/ui.py: the same design system as the PLL tools)
 from analytics import data as D  # noqa: E402
 from nll.brand import COLOR, LEAGUE_LOGO, LOGO, TEAM_NAME, logo, team_chip  # noqa: E402,F401
 

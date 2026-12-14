@@ -1,54 +1,51 @@
-# NLL Projections
+# NLL
 
-Game lines, player props, and season projections for the National Lacrosse League (box lacrosse).
-Built from public data only.
+Two Streamlit apps for the National Lacrosse League (box lacrosse), built from public data only and sharing one data
+pipeline:
 
-- **App:** `streamlit run app/nll_app.py`
-- **Refresh:** `python -m nll.refresh` (GitHub Action `refresh.yml` runs it several times a day and commits `data/`)
-- **Research:** `research/NLL_RESEARCH.md` (data sources, reliability, predictability) plus the scripts behind it
+- **Projections** — game lines, player props, lineups, season and playoff odds, graded history. `streamlit run projections_app.py`
+- **Analytics** — stats only (no projections or odds): league, teams, players, GAR ratings. `streamlit run analytics_app.py`
 
 ## Layout
 | Path | What |
 |---|---|
-| `nll/sources.py` | Scrapers: nllstats.com dump, NLL schedule feed, nll.com box scores, rosters, injury reports |
-| `nll/lake.py` | Builds `data/lake/*.parquet` (games, player games, goalie games, players, rosters, injuries, schedule) |
-| `nll/ratings.py` | Player / goalie / team ratings as of a date |
-| `nll/model.py` | Expected goals, score distribution, overtime, player prop simulation |
-| `nll/lineups.py` | Projected lineups (last lineup, injury report, roster refill, overrides) |
-| `nll/project.py` | Upcoming games, props, season simulation, player season totals |
-| `nll/backtest.py`, `nll/fit.py` | Walk-forward features and model fit (`data/lake/model_coef.json`, `params.json`) |
-| `nll/retro.py` | Per-game projections for finished games (players who dressed / projected lineup), feeds Results and History |
-| `nll/store.py` | User overrides: GitHub gist on Streamlit Cloud (`gist_id`, `github_token` secrets) or a local file |
-| `nll/refresh.py` | One full refresh: lake, grading, retro for new finals, projections, pre-game freeze |
-| `app/nll_app.py` | Streamlit app (pages + navigation); `app/core.py` shared state/pickers/tables; `app/ui.py` design system (shared with the PLL tools) |
+| `projections_app.py` | Projections app: every page + navigation |
+| `projections/` | Projections helpers: `core.py` (data loading, pickers, game board, overrides), `ui.py` (design system shared with the PLL tools and the Analytics app), `propgrade.py` (History → Prop grading) |
+| `analytics_app.py` | Analytics app: navigation |
+| `analytics/` | Analytics helpers (`data.py`, `page.py`, `ratings.py`) and `pages/` (one file per page) |
+| `nll/` | Shared pipeline + model (below) |
+| `assets/logos/` | Logos for folded franchises / teams nll.com no longer shows (embedded, no outside request) |
+| `data/lake/` | Parquet tables both apps read (committed; rebuilt by the refresh workflow) |
+| `data/nllcom/` | Parsed official nll.com box scores |
+| `data/prematch/` | Final pre-game projections (one file per game, last save before start) for grading |
+| `tests/` | Headless checks: `smoke_app.py`, `smoke_deep.py`, `smoke_analytics.py` (open every page), `sweep_*.py` (drive every selector), `check_names.py` (no ids / blank names in tables) |
+| `research/` | Model research scripts and `NLL_RESEARCH.md` (data sources, reliability, predictability) |
 
-## Data
-- **History:** nllstats.com database (2006 onwards).
-- **Recent games:** official nll.com box scores (parsed into `data/nllcom/`).
-- **Lineup inputs:** current rosters and the weekly NLL injury report.
-- **Frozen projections:** projections are frozen before each game in `data/prematch/` for grading.
+### `nll/`
+| File | What |
+|---|---|
+| `sources.py`, `http.py` | Scrapers: nllstats.com dump, NLL schedule feed, nll.com box scores, rosters, injury reports |
+| `transactions.py` | Official transactions log → hold out / IR / protected / suspended lists |
+| `lake.py` | Builds `data/lake/*.parquet` |
+| `ratings.py`, `model.py` | Player / goalie / team ratings; expected goals, score and prop simulation |
+| `lineups.py` | Projected lineups (last game, injury report, roster refill, overrides) |
+| `project.py` | Upcoming games, props, season simulation, player season totals |
+| `backtest.py`, `fit.py`, `retro.py` | Walk-forward fit and per-game backtest projections (Results, History) |
+| `grading.py` | Final pre-game saves (with overrides) and prop grading |
+| `store.py` | User overrides: GitHub gist on Streamlit Cloud, local file otherwise |
+| `brand.py`, `paths.py` | Team names, colours, logos; data paths and current season |
+| `refresh.py` | One full refresh: lake → grading → backtest for new finals → projections → early pre-game save |
 
-## App pages
-- **Today:** Slate (board cards), Game (lines, players, goalies, chart, projected vs actual, box score, matchup history, lineup editor), Props, Lineups, Player, Trends
-- **Season:** Standings (playoff odds), Playoffs (bracket odds), Player totals, Teams (depth chart, roster & ratings, schedule, stats, season overrides)
-- **League:** Results (every finished game with its pre-game projection and box score), Leaders, Team stats
-- **Research:** History (frozen live record + backtest, prop calibration), How it works
+## Workflows
+- `refresh.yml` — full refresh every 3 hours; commits `data/`.
+- `freeze.yml` — on game days every 30 minutes: re-saves the final pre-game projection (with the saved overrides) for
+  games starting soon and grades finished ones, so the graded projection is the one from just before puck drop.
 
 ## Overrides (input ratings, real units)
-Per game: scratch/add players, goalie and save %, player shot/shooting/assist/LB/CTO/TO/PIM rates, team attack/defence goals.
-Season: team strength, roster moves, games missed. Stored in a gist on Streamlit Cloud so every visitor sees the same set.
+Per game: dress/scratch, starting goalie and save %, player shot / shooting / assist / loose-ball / caused-turnover rates,
+team attack / defence goals. Season: team strength, activate hold-out players. Shared through a gist when the secrets are set.
 
 ## Streamlit Cloud
-Main file `app/nll_app.py`, Python 3.12. Optional secrets for shared overrides: `gist_id`, `github_token` (gist scope).
-
-## Analytics app
-A separate stats-only app (no projections, no odds), laid out like the PLL Analytics app: `streamlit run analytics_app.py`
-(Streamlit Cloud main file `analytics_app.py`). Reads the same `data/lake/` tables.
-- **League:** Home, League overview, Schedule & results, Game Center (box score, scoring flow, scoring summary, penalties), Leaderboards
-- **Teams:** Team profiles, Team styles, Compare teams, Matchup history
-- **Players:** Player ratings (GAR), Player profiles, Assist network, Goalies & specialists, Compare players
-- **Reference:** Stat definitions (including what NLL data can't support), Data checks
-
-**GAR** (`analytics/ratings.py`) = goals added per game above a replacement player at the same position, one scale for
-forwards, transition, defence and goalies, in the spirit of PLL performance PAR. Checks: `python research/analytics_rating_check.py`.
-Headless page test: `python research/smoke_analytics.py`.
+Two apps from this repo, Python 3.12: main file `projections_app.py` and main file `analytics_app.py`.
+Secrets (Projections, for shared overrides): `gist_id`, `github_token` (fine-grained, Gists read/write).
+Repo secrets (Actions, so pre-game saves use the same overrides): `GIST_ID`, `GIST_TOKEN`.

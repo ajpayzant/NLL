@@ -8,7 +8,7 @@ PAGES = ["slate", "game", "props", "lineups", "player", "trends", "standings", "
 bad = 0
 for p in (sys.argv[1:] or PAGES):
     os.environ["APP_PAGE"] = p
-    at = AppTest.from_file(str(ROOT / "app" / "nll_app.py"), default_timeout=600)
+    at = AppTest.from_file(str(ROOT / "projections_app.py"), default_timeout=600)
     at.run()
     errs = [str(e.value)[:400] for e in at.exception]
     bad += bool(errs)

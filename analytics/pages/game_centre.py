@@ -154,6 +154,7 @@ with l2:
                             for pp, sh, en, gw in zip(gl.pp, gl.sh, gl.en, gl.gw)])
         s["Score"] = [f"{a}-{h}" for a, h in zip((s.team == away).cumsum(), (s.team == home).cumsum())]
         s.insert(0, " ", s.Team.map(D.LOGO if hasattr(D, "LOGO") else {}))
+        s["Assists"] = s.Assists.replace("", "Unassisted").fillna("Unassisted")
         st.dataframe(s[[" ", "Q", "time", "Team", "Scorer", "Assists", "Type", "Score"]].rename(columns={"time": "Time"}),
                      hide_index=True, width="stretch", height=min(560, 35 * (len(s) + 1) + 3), column_config={" ": P.LOGO_CFG})
 with r2:

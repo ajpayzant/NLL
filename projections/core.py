@@ -1,5 +1,5 @@
 """Shared app state for the NLL projections app: data, cached contexts and projections, overrides, formatting,
-pickers and the game board. Pages are in nll_app.py."""
+pickers and the game board. Pages are in projections_app.py (repo root)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -16,7 +16,7 @@ import streamlit as st
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "app"))
+sys.path.insert(0, str(ROOT / "projections"))
 import ui  # noqa: E402
 from nll import model as M  # noqa: E402
 from nll import project as PJ  # noqa: E402
@@ -88,7 +88,7 @@ def team_name(t) -> str:
 # ---------------------------------------------------------------- data + caching
 def _code_version() -> str:
     h = hashlib.md5()
-    for f in [ROOT / "app" / "nll_app.py", ROOT / "app" / "core.py", *sorted((ROOT / "nll").glob("*.py"))]:
+    for f in [ROOT / "projections_app.py", ROOT / "projections" / "core.py", *sorted((ROOT / "nll").glob("*.py"))]:
         try:
             h.update(f.read_bytes())
         except OSError:
@@ -388,6 +388,9 @@ BOARD_CSS = """<style>
 .mbs{display:flex;align-items:center;gap:12px}.mbs.r{justify-content:flex-end;text-align:right}
 .mbn{font-weight:700;font-size:1.05rem}.mbsc{font-size:1.9rem;font-weight:800;margin:0 8px;font-variant-numeric:tabular-nums}
 .mbv{color:var(--muted);font-size:.75rem;text-align:center;text-transform:uppercase;letter-spacing:.06em}
+.mb{container-type:inline-size}.mbs{min-width:0}.mbs>div:not(.mbsc){min-width:0}
+@container (max-width:620px){.mb .mbs img,.mb .mbs span[title]{width:34px!important;height:34px!important;flex-basis:34px!important}
+ .mbn{font-size:.85rem}.mbsc{font-size:1.4rem;margin:0 4px}.mb{gap:8px;padding:10px 12px}.mbs{gap:7px}}
 .gb td.t img,.gb td.t span[title]{margin-right:6px}
 .gb .dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:middle}
 .gb.sm{padding:8px 9px 6px}.gb.sm .o,.gb.sm .tm{font-size:13px}.gb.sm td{padding:3px 4px}

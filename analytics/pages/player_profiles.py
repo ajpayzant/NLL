@@ -153,7 +153,7 @@ with tabs[1]:
         out = pd.DataFrame({"Season": mine.season.map(D.season_label), "Team": mine.team, "Pos": mine.pos, "GP": mine.gp, "G": mine.g,
                             "A": mine.a, "PTS": mine.pts, "PTS/G": mine.pts_g, "SOG": mine.sog, "SH%": mine.sh_pct, "LB": mine.lb,
                             "TO": mine.to, "CTO": mine.cto, "BLK": mine.blk, "PIM": mine.pim, "PPG": mine.ppg}).iloc[::-1]
-        out = pd.concat([out, pd.DataFrame([{"Season": "Career", "Team": "", "Pos": "", "GP": tot.gp, "G": tot.g, "A": tot.a,
+        out = pd.concat([out, pd.DataFrame([{"Season": "Career", "Team": "All", "Pos": "", "GP": tot.gp, "G": tot.g, "A": tot.a,
                                              "PTS": tot.pts, "PTS/G": tot.pts / max(tot.gp, 1), "SOG": tot.sog,
                                              "SH%": tot.g / max(tot.sog, 1), "LB": tot.lb, "TO": tot.to, "CTO": tot.cto,
                                              "BLK": tot.blk, "PIM": tot.pim, "PPG": tot.ppg}])], ignore_index=True)

@@ -7,7 +7,7 @@ os.environ["NLL_OVERRIDES_FILE"] = str(ROOT / "data" / "cache" / "test_overrides
 Path(os.environ["NLL_OVERRIDES_FILE"]).unlink(missing_ok=True)
 def run(page, setup=None):
     os.environ["APP_PAGE"] = page
-    at = AppTest.from_file(str(ROOT / "app" / "nll_app.py"), default_timeout=600)
+    at = AppTest.from_file(str(ROOT / "projections_app.py"), default_timeout=600)
     if setup: setup(at)
     at.run()
     return at

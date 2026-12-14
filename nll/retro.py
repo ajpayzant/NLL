@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 
+import numpy as np
 import pandas as pd
 
 from . import project as PJ
@@ -48,6 +49,12 @@ def build(seasons, n_sims=4000):
                     for k in ks:
                         p[f"{s}_{k}"] = [PJ.M.ladder([0])[0] if False else (lad[k - 1] if isinstance(lad, list) and k <= len(lad) else 0.0)
                                          for lad in pr["players"][f"{s}_lad"]] if f"{s}_lad" in pr["players"] else None
+                for s in ("pts", "g", "a", "sog", "lb", "cto", "to", "pim", "sv", "ga"):   # balanced oX.5 line + its over price
+                    if f"{s}_lad" in pr["players"]:
+                        bl = [(PJ.M.balanced_line(l), l[int(PJ.M.balanced_line(l) - .5)]) if isinstance(l, list) and l
+                              else (np.nan, np.nan) for l in pr["players"][f"{s}_lad"]]
+                        p[f"{s}_line"] = [b[0] for b in bl]
+                        p[f"{s}_pline"] = [b[1] for b in bl]
                 P.append(p.assign(game_id=r.game_id, mode=mode, date=d))
         print(d.date(), len(day), flush=True)
     if G:

@@ -20,6 +20,9 @@ jobs:
   refresh:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      GIST_ID: ${{ secrets.GIST_ID }}
+      GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,4 +39,5 @@ jobs:
           git add data/
           if git diff --cached --quiet; then echo "no changes"; exit 0; fi
           git commit -m "data refresh $(date -u +'%Y-%m-%d %H:%M UTC')"
+          git pull --rebase -q || true
           git push

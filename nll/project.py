@@ -33,6 +33,14 @@ def load():
 
 
 def load_overrides() -> dict:
+    """The saved overrides: the shared gist when gist_id / github_token are set (the app and the refresh workflow then
+    use the same set), else data/overrides/overrides.json."""
+    try:
+        from . import store
+        if store.backend() == "gist":
+            return store.load() or {}
+    except Exception as e:  # noqa: BLE001
+        print("overrides: gist unavailable, using file:", e)
     p = OVERRIDES / "overrides.json"
     return json.loads(p.read_text()) if p.exists() else {}
 

@@ -319,6 +319,16 @@ def build(refresh_dump: bool = True, scrape_live: bool = True, verbose: bool = T
         add = reserve_new[~reserve_new.player.isin(players.player)]
         players = pd.concat([players, pd.DataFrame({"player": add.player.astype("int64"), "name": add.name,
                                                     "team_now": add.team})], ignore_index=True)
+    # on a current roster but no NLL games yet (rookies, signings): name, position, photo, number, team
+    ro_new = ro.dropna(subset=["player"]).drop_duplicates("player")
+    ro_new = ro_new[~ro_new.player.isin(players.player)]
+    if len(ro_new):
+        players = pd.concat([players, pd.DataFrame({
+            "player": ro_new.player.astype("int64").to_numpy(), "name": ro_new.name.to_numpy(),
+            "pos": ro_new.pos.where(ro_new.pos.isin(["F", "T", "D", "G"])).to_numpy(), "photo": ro_new.photo.to_numpy(),
+            "num": ro_new.num.to_numpy(), "height": ro_new.height.to_numpy(), "team_now": ro_new.team.to_numpy()})],
+            ignore_index=True)
+        log(f"players: {len(ro_new)} rostered players with no NLL games added")
     players.to_parquet(LAKE / "players.parquet")
     pd.DataFrame([dict(built=pd.Timestamp.now("UTC").isoformat(), nllstats_stamp=dump.get("_stamp"),
                        games=len(games), live_filled=len(add_g), xcheck_bad=len(bad))]).to_parquet(LAKE / "meta.parquet")

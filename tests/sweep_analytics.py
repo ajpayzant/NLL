@@ -1,8 +1,8 @@
 """Exhaustive-ish sweep of the Analytics app: drive every main selector through its values with AppTest and
 report every exception (page, widget, value, error). Slower than smoke_analytics.py; run before releases.
 
-    python research/sweep_analytics.py               # all sections
-    python research/sweep_analytics.py players teams  # some
+    python tests/sweep_analytics.py               # all sections
+    python tests/sweep_analytics.py players teams  # some
 """
 from __future__ import annotations
 
