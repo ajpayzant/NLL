@@ -97,3 +97,16 @@ Scripts in `scripts/`, raw caches in `raw/` and `ext/`. Nothing is built yet.
 - Since 2022: power-play goals are 16.8% of goals, shorthanded 3.5%, empty-net 1.0%. Overtime decided 10.6% of games from 2023.
 - The league has 12 teams in 2026-27 (14-15 from 2022-26). Scoring is trending down: 21.5 goals per game in 2025-26 and ~20.9 so far.
 - The nllstats dump is refreshed about weekly (current file dated 2026-12-06), so the live season has to come from nll.com.
+
+## Preseason backtest (2014-2026, `research/preseason_backtest.py`)
+Ratings from games before opening night, opening-night lineups, the app's season simulation on the real schedule;
+128 team-seasons over 11 seasons.
+- Season wins: model miss 2.27 wins per team (18 games) vs 2.23 for last season's record pulled halfway to .500,
+  2.42 for everyone 9-9 and 2.62 for last season's record as-is; correlation with actual wins 0.38.
+- Champion: average 14% on the eventual champion (uniform 9%), log loss 2.13 vs 2.43; champion in the model's top
+  3 in 6 of 11 seasons, favourite won 2 of 11. Title odds are well calibrated below 20%; favourites above 20% won
+  18% of the time against 25% priced.
+- Playoffs: beats the base rate in the current format (2022-26 Brier 0.219 vs 0.247), not before.
+- Strength uncertainty: the season simulation's team-strength shock was a flat 0.6 goals; preseason the 10-90% win
+  range held the actual result only 72% of the time. Now 1.0 x share of the season left: preseason 79%, and
+  mid-season coverage unchanged (84-90% at 25/50/75% played). Projected wins unchanged.

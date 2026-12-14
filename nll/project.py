@@ -332,9 +332,12 @@ def _lu_info(ctx, S: M.TeamSide) -> dict:
 PLAYOFF_TEAMS = 8
 
 
-def season_sim(ctx: Context, ov: dict | None = None, n: int = 10000, seed: int = 0, strength_sd: float = 0.6):
+def season_sim(ctx: Context, ov: dict | None = None, n: int = 10000, seed: int = 0, strength_sd: float | None = None):
     """Remaining regular season + playoffs. Each simulated season draws a team-strength shock (sd in goals of
-    margin) because strength forecasts are only loosely right. Playoffs (2024- format): top 8, quarterfinals single
+    margin) because strength forecasts are only loosely right. Default sd = 1.0 x the share of the season left:
+    preseason backtest 2014-2026 (research/preseason_backtest.py) put actual wins inside the 10-90% range 79% of
+    the time at 1.0 vs 72% at the old flat 0.6, and shrinking it as games are played keeps the mid-season ranges
+    as well calibrated as before (84-90% at 25/50/75% played). Playoffs (2024- format): top 8, quarterfinals single
     game at the higher seed (1v8 ...), semifinals best of 3 re-seeded, final best of 3."""
     T = ctx.T
     ov = ov or {}
@@ -365,6 +368,8 @@ def season_sim(ctx: Context, ov: dict | None = None, n: int = 10000, seed: int =
                         Hs = sides[h] if gh == sides[h].goalie else _with_goalie(ctx, sides[h], gh, ov)
                         As = sides[a] if ga_ == sides[a].goalie else _with_goalie(ctx, sides[a], ga_, ov)
                         XG[idx[h], idx[a]] += wh * wa * np.array(ctx.xg(Hs, As))
+    if strength_sd is None:
+        strength_sd = 1.0 * len(left) / max(len(s), 1)
     rng = np.random.default_rng(seed)
     shock = rng.normal(0, strength_sd / 2, (n, nT))           # half to attack, half to defence
     wins = np.tile(W0, (n, 1))
