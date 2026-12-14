@@ -42,7 +42,9 @@ is_g = pid in set(gg.player) and (pid not in set(pg.player) or gg[gg.player == p
 info = pl.loc[pid] if pid in pl.index else pd.Series(dtype=object)
 team_now = info.get("team_now") if isinstance(info.get("team_now"), str) else last.team.get(pid, "")
 pos = "G" if is_g else (pg[pg.player == pid].pos.mode().iat[0] if (pg.player == pid).any() else "")
-bits = [f"#{int(info.num)}" if pd.notna(info.get("num")) else "", TEAM_NAME.get(team_now, team_now), D.POS_NAME.get(pos, pos)]
+num = str(info.get("num") or "").strip()
+num = num[:-2] if num.endswith(".0") else num
+bits = [f"#{num}" if num and num.lower() != "nan" else "", TEAM_NAME.get(team_now, team_now), D.POS_NAME.get(pos, pos)]
 if pd.notna(info.get("birthdate")):
     try:
         bits.append(f"age {int((pd.Timestamp.now() - pd.Timestamp(info.birthdate)).days / 365.25)}")

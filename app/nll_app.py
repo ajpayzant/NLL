@@ -582,6 +582,10 @@ def page_player():
     me = idx.loc[pid]
     pos = me.pos if isinstance(me.pos, str) else "T"
     goalie = pos == "G"
+    # listed position can disagree with the box scores (a goalie who only ever dressed as a runner, ...):
+    # use the table that actually has the player's games
+    if goalie and not (T["goalie_games"].player == pid).any() and (T["player_games"].player == pid).any():
+        goalie, pos = False, "T"
     H = (T["goalie_games"] if goalie else T["player_games"])
     h = H[(H.player == pid)].sort_values("date")
     hb = h[h.date < pd.Timestamp(day)]
@@ -666,8 +670,11 @@ def page_player():
                                                        TO=("to", "sum"), PIM=("pim", "sum")).reset_index()
             ss["PTS/G"] = (ss.PTS / ss.GP).round(2)
             ss["Sh%"] = (100 * ss.G / ss.SOG.replace(0, np.nan)).round(1)
-        ss["Season"] = ss.season.map(lambda s: f"{s - 1}-{str(s)[2:]}") + np.where(ss.playoffs, " playoffs", "")
-        st.dataframe(ss.drop(columns=["season", "playoffs"]).iloc[::-1][["Season"] + [c for c in ss.columns if c not in ("season", "playoffs", "Season")]],
+        ss["Season"] = ss.season.astype(int).map(lambda s: f"{s - 1}-{str(s)[2:]}").astype(str) + np.where(ss.playoffs.astype(bool), " playoffs", "")
+        if ss.empty:
+            st.info("No NLL games on record for this player.")
+        else:
+          st.dataframe(ss.drop(columns=["season", "playoffs"]).iloc[::-1][["Season"] + [c for c in ss.columns if c not in ("season", "playoffs", "Season")]],
                      hide_index=True, width="stretch")
     with t3:
         import altair as alt

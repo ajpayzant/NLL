@@ -120,10 +120,19 @@ with tabs[2]:
                ("Power-play goals allowed / game", "ppg_a_g", True, "{:.2f}"), ("Faceoff %", "fo_pct", False, "{:.1%}"),
                ("Assists per goal", "ast_rate", False, "{:.2f}")]
     L = lg.set_index("team")
-    out = pd.DataFrame([{"Stat": n, team: f.format(L.at[team, c_]), "League avg": f.format(L[c_].mean()),
-                         "Rank": f"#{int(L[c_].rank(ascending=low, method='min')[team])} of {len(L)}",
-                         "Best": TEAM_NAME.get(L[c_].idxmin() if low else L[c_].idxmax(), "")} for n, c_, low, f in METRICS])
+    rows, missing = [], []
+    for n, c_, low, f in METRICS:
+        col = pd.to_numeric(L[c_], errors="coerce") if c_ in L else pd.Series(dtype=float)
+        if col.notna().sum() == 0 or pd.isna(col.get(team)):
+            missing.append(n)               # stat not recorded that season (e.g. faceoffs before box scores)
+            continue
+        rows.append({"Stat": n, team: f.format(col[team]), "League avg": f.format(col.mean()),
+                     "Rank": f"#{int(col.rank(ascending=low, method='min')[team])} of {int(col.notna().sum())}",
+                     "Best": TEAM_NAME.get(col.idxmin() if low else col.idxmax(), "")})
+    out = pd.DataFrame(rows)
     st.dataframe(out, hide_index=True, width="stretch", height=35 * (len(out) + 1) + 3)
+    if missing:
+        st.caption("Not recorded this season: " + ", ".join(missing) + ".")
 with tabs[3]:
     def split(df, name):
         if df.empty:

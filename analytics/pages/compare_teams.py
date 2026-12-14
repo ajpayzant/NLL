@@ -35,15 +35,22 @@ METRICS = [("Win %", "win_pct", False, "{:.0%}"), ("Expected win %", "pyth", Fal
            ("Turnovers / game", "to_g", True, "{:.1f}"), ("Caused turnovers / game", "cto_g", False, "{:.1f}"),
            ("Penalty minutes / game", "pim_g", True, "{:.1f}"), ("Power-play goals / game", "pp_g", False, "{:.2f}"),
            ("Faceoff %", "fo_pct", False, "{:.1%}"), ("Assists per goal", "ast_rate", False, "{:.2f}")]
-rows = []
+rows, missing = [], []
 for n, col, low, f in METRICS:
-    vals = L.loc[picked, col]
+    allv = pd.to_numeric(L[col], errors="coerce") if col in L else pd.Series(dtype=float)
+    vals = allv.reindex(picked)
+    if vals.notna().sum() == 0:
+        missing.append(n)                   # not recorded that season (old seasons have no faceoff / shot data)
+        continue
     best = vals.idxmin() if low else vals.idxmax()
-    rows.append({"Stat": n, **{TEAM_NAME.get(tm, tm): ("★ " if tm == best else "") + f.format(vals[tm]) for tm in picked},
-                 "League avg": f.format(L[col].mean()),
-                 **{f"Rank {tm}": int(L[col].rank(ascending=low, method="min")[tm]) for tm in picked}})
+    rk = allv.rank(ascending=low, method="min")
+    rows.append({"Stat": n, **{TEAM_NAME.get(tm, tm): ("—" if pd.isna(vals[tm]) else ("★ " if tm == best else "") + f.format(vals[tm]))
+                               for tm in picked},
+                 "League avg": f.format(allv.mean()),
+                 **{f"Rank {tm}": (None if pd.isna(rk.get(tm)) else int(rk[tm])) for tm in picked}})
 st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=35 * (len(rows) + 1) + 3)
-st.caption("★ = best of the teams compared. Ranks are among all teams that season.")
+st.caption("★ = best of the teams compared. Ranks are among all teams that season."
+           + (f" Not recorded this season: {', '.join(missing)}." if missing else ""))
 
 P.section("Through the season", "Rolling 4-game average.")
 STAT = {"Goal margin": "margin", "Goals for": "gf", "Goals against": "ga", "Shots on goal": "sog", "Loose balls": "lb"}

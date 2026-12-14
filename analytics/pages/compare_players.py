@@ -74,7 +74,8 @@ for n, col, f, low in SPEC:
     rows.append({"Stat": n, **{D.name_of(p): ("★ " if p == best and n != "Games" else "") + (f.format(v[p]) if pd.notna(v[p]) else "—")
                                for p in picked}})
 g = B.gar_g.reindex(picked)
-rows.append({"Stat": "GAR / game", **{D.name_of(p): ("★ " if p == g.idxmax() else "") + (f"{g[p]:+.2f}" if pd.notna(g[p]) else "—")
+gbest = g.idxmax() if g.notna().any() else None
+rows.append({"Stat": "GAR / game", **{D.name_of(p): ("★ " if p == gbest else "") + (f"{g[p]:+.2f}" if pd.notna(g[p]) else "—")
                                       for p in picked}})
 st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch", height=35 * (len(rows) + 1) + 3)
 st.caption("★ = best of the players compared (fewer is better for turnovers and PIM).")
