@@ -1634,6 +1634,7 @@ def page_teams():
         <div class="d">avg seed {r.avg_seed:.1f} · title true odds {american(r.champion)}</div></div>
       <div class="sov-k"><div class="l">Goalie</div><div class="v" style="font-size:1.05rem">{esc(sim_goalie(team))}</div>
         <div class="d">projected starter</div></div></div>""")
+    st.html(court_html(team, c, ov, sov, ps, gs))
     n_all = len(season_changes(ov, c))
     tabs = st.tabs(["Depth chart", "Goalies", "Roster & ratings", "Schedule & results", "Team stats", "Season overrides",
                     f"All changes ({n_all})", "League overview"])
@@ -1898,6 +1899,85 @@ TEAM_CSS = """<style>
 .sov-k .v{font-size:1.4rem;font-weight:700;color:var(--ink)} .sov-k .v.up{color:var(--green-ink)} .sov-k .v.dn{color:#c2410c}
 .sov-k .d{font-size:.76rem;color:var(--ink2)}
 </style>"""
+
+
+# a box lacrosse floor: rounded boards, creases at both ends, offence on the left (the opponent's net)
+COURT_CSS = """<style>
+.crt {position:relative; width:100%; aspect-ratio:2.1/1; border-radius:18%/36%; overflow:hidden; container-type:inline-size;
+  background:linear-gradient(90deg,#3d8a52,#367d4a 50%,#3d8a52); border:6px solid #e9edf1; box-shadow:0 0 0 1px #b7c0c8;}
+.st-dark .crt {background:linear-gradient(90deg,#2b6a3c,#265e35 50%,#2b6a3c); border-color:#4a535c;}
+.crt .ln {position:absolute; background:rgba(255,255,255,.8);}
+.crt .mid {left:50%; top:0; bottom:0; width:2px;}
+.crt .dl {top:0; bottom:0; width:2px; opacity:.55;} .crt .d1 {left:29.5%;} .crt .d2 {left:71.5%;}
+.crt .cc {position:absolute; left:50%; top:50%; width:13%; aspect-ratio:1; transform:translate(-50%,-50%);
+  border:2px solid rgba(255,255,255,.8); border-radius:50%;}
+.crt .crease {position:absolute; top:50%; width:8%; aspect-ratio:1; transform:translateY(-50%);
+  border:2px solid rgba(255,255,255,.85); border-radius:50%; background:rgba(255,255,255,.08);}
+.crt .k1 {left:4%;} .crt .k2 {right:4%;}
+.crt .zone {position:absolute; top:7px; font-size:.68rem; letter-spacing:.08em; text-transform:uppercase;
+  color:rgba(255,255,255,.88); font-weight:700; transform:translateX(-50%);}
+.crt .p {position:absolute; transform:translate(-50%,-50%); min-width:100px; max-width:132px; background:var(--card);
+  border-radius:9px; padding:4px 7px 5px; box-shadow:0 2px 6px rgba(0,0,0,.25); text-align:center; line-height:1.15;}
+.crt .p .n {font-size:.76rem; font-weight:700; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.crt .p .s {font-size:.68rem; color:var(--ink2); white-space:nowrap;}
+.crt .p .pos {display:inline-block; font-size:.6rem; font-weight:700; color:#fff; border-radius:4px; padding:0 4px;
+  margin-right:3px; vertical-align:1px;}
+.crt .p.hurt {outline:2px solid #c0392b;} .crt .p.moved {outline:2px dashed #f0a020;}
+@container (max-width: 820px) {.crt .p {min-width:0; max-width:15cqw; padding:2px 4px 3px;} .crt .p .n {font-size:.62rem;}
+  .crt .p .s {font-size:.56rem;} .crt .p .pos {display:none;}}
+@container (max-width: 560px) {.crt .p .s {display:none;}}
+.crt-leg {display:flex; gap:14px; flex-wrap:wrap; font-size:.75rem; color:var(--ink2); margin:6px 0 2px;}
+.crt-leg i {display:inline-block; width:10px; height:10px; border-radius:3px; margin-right:4px; vertical-align:-1px;}
+</style>"""
+COURT_COLOR = {"F": "#d9534f", "T": "#2a78d6", "D": "#34495e", "G": "#1d1d1b"}
+# x % for each group's columns (two columns when the group is big); goalie in his crease on the right
+COURT_X = {"F": (9, 22.5), "T": (36.5, 50.5), "D": (64.5, 78), "G": (92,)}
+
+
+def court_html(team, c, ov, sov, ps, gs) -> str:
+    """The projected depth chart on a box lacrosse floor: dressed runners by position with projected season points,
+    and the starting goalie in his crease. Reflects the season depth chart and position overrides."""
+    lu = c.lineup(team, ov)
+    rr = c.runner_table(list(lu["runners"]), sov.get("pos") or {})
+    nat = c.runner_table(list(lu["runners"])).pos.to_dict()
+    sp = ps[ps.Team == team].set_index("player")
+    gp_ = gs[gs.Team == team].set_index("player") if len(gs) else pd.DataFrame()
+    inj = _inj_map(str(dt.date.today()), team)
+    chips = []
+
+    def chip(x, y, pos, name, sub, cls=""):
+        short = name if len(name) <= 16 else name.split()[0][0] + ". " + " ".join(name.split()[1:])
+        chips.append(f"<div class='p {cls}' style='left:{x}%;top:{y}%'><div class='n'><span class='pos' "
+                     f"style='background:{COURT_COLOR[pos]}'>{pos}</span>{esc(short)}</div><div class='s'>{esc(sub)}</div></div>")
+
+    for pos in ("F", "T", "D"):
+        q = rr[rr.pos == pos].sort_values("pts", ascending=False)
+        xs = COURT_X[pos] if len(q) > 4 else (sum(COURT_X[pos]) / 2,)
+        n_rows = -(-len(q) // len(xs)) if len(q) else 0
+        for i, (p, r_) in enumerate(q.iterrows()):
+            row, col = divmod(i, len(xs))          # alternate columns so the best players spread across the zone
+            in_row = min(len(xs), len(q) - row * len(xs))
+            x = xs[col] if in_row == len(xs) else sum(xs) / len(xs)
+            y = 100 * (row + 1) / (n_rows + 1)
+            sea = sp.proj_pts.get(p, np.nan)
+            sub = f"{r_.pts:.1f} pts/G" + (f" · {sea:.0f} szn" if pd.notna(sea) else "")
+            cls = "hurt" if inj.get(p) in ("Out", "IR", "O") else ("moved" if nat.get(p) != pos else "")
+            chip(x, y, pos, str(r_["name"]), sub, cls)
+    g = lu.get("goalie")
+    if g is not None and g == g:
+        sv = c.goalie_sv(g, ov)
+        gsv = gp_.proj_sv.get(g, np.nan) if "proj_sv" in gp_ else np.nan
+        chip(COURT_X["G"][0] - 4, 50, "G", c.names.get(g, "?"), f"{sv:.3f} sv%" + (f" · {gsv:.0f} sv" if pd.notna(gsv) else ""))
+    lines = ("<div class='ln mid'></div><div class='ln dl d1'></div><div class='ln dl d2'></div><div class='cc'></div>"
+             "<div class='crease k1'></div><div class='crease k2'></div>"
+             "<div class='zone' style='left:15%'>Offence</div><div class='zone' style='left:43.5%'>Transition</div>"
+             "<div class='zone' style='left:82%'>Defence</div>")
+    leg = "".join(f"<span><i style='background:{v}'></i>{n_}</span>"
+                  for n_, v in zip(("Forward", "Transition", "Defence", "Goalie"), COURT_COLOR.values()))
+    leg += ("<span><i style='outline:2px dashed #f0a020;background:none'></i>out of position</span>"
+            "<span><i style='outline:2px solid #c0392b;background:none'></i>injured</span>")
+    return (ui.CSS + COURT_CSS + f"<div class='crt'>{lines}{''.join(chips)}</div>"
+            f"<div class='crt-leg'>{leg}<span>· per-game rating and projected season points</span></div>")
 
 
 def season_overrides(team, c, ov, sov):
