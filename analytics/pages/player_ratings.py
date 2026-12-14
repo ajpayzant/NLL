@@ -23,6 +23,29 @@ CFG = {"GAR/g": st.column_config.NumberColumn(format="%+.2f", help="Goals added 
        "Value/g": st.column_config.NumberColumn(format="%+.2f", help="Value per game before replacement"),
        **{v: st.column_config.NumberColumn(format="%+.2f") for v in COMP.values()}}
 
+def _cards(d: pd.DataFrame, sub) -> None:
+    """Photo cards for the top of a board. One position picked: its top 4. Several: the best at each.
+    `d` needs player, pos, name, team; `sub(row)` is the HTML line under the name."""
+    if d.empty:
+        return
+    if d.pos.nunique() == 1:
+        top = d.head(4).assign(label=[f"#{i} {D.POS_NAME[p_]}" for i, p_ in enumerate(d.head(4).pos, 1)])
+    else:
+        top = d.groupby("pos").head(1).set_index("pos").reindex([p for p in D.POS_NAME if p in set(d.pos)]).reset_index()
+        top["label"] = "Best " + top.pos.map(D.POS_NAME).str.lower()
+    pl = D.players()
+    cols = st.columns(len(top))
+    for col, (_, r) in zip(cols, top.iterrows()):
+        ph = pl.photo.get(r.player)
+        tm = str(r.team).split("/")[-1]
+        img = (f"<div style='width:64px;height:64px;border-radius:50%;margin:6px auto;background:url(\"{ph}\") top center/cover'></div>"
+               if isinstance(ph, str) and ph.startswith("http") else
+               f"<div style='margin:6px auto;width:64px;display:flex;justify-content:center'>{logo(tm, 56)}</div>")
+        col.markdown(f"<div class='stat-card' style='text-align:center'><div class='stat-label'>{r.label}</div>{img}"
+                     f"<div style='font-weight:700'>{r['name']}</div><div class='stat-sub'>{sub(r)}</div></div>",
+                     unsafe_allow_html=True)
+
+
 with t_board:
     c = st.columns([1, 2.4, 1, 1.3])
     season = c[0].selectbox("Season", seasons, format_func=D.season_label, key="pr_season")
@@ -37,23 +60,7 @@ with t_board:
     d["pos_rank"] = d.groupby("pos").gar_g.rank(ascending=False, method="min").astype(int)
     d = d.sort_values("gar_g" if sort == "GAR/g" else "gar", ascending=False).reset_index(drop=True)
     d.insert(0, "Rank", range(1, len(d) + 1))
-    if len(d):
-        if d.pos.nunique() == 1:
-            top = d.head(4).assign(label=[f"#{i} {D.POS_NAME[p_]}" for i, p_ in enumerate(d.head(4).pos, 1)])
-        else:
-            top = d.groupby("pos").head(1).set_index("pos").reindex([p for p in D.POS_NAME if p in set(d.pos)]).reset_index()
-            top["label"] = "Best " + top.pos.map(D.POS_NAME).str.lower()
-        pl = D.players()
-        cols = st.columns(len(top))
-        for col, (_, r) in zip(cols, top.iterrows()):
-            ph = pl.photo.get(r.player)
-            tm = str(r.team).split("/")[-1]
-            img = (f"<div style='width:64px;height:64px;border-radius:50%;margin:6px auto;background:url(\"{ph}\") top center/cover'></div>"
-                   if isinstance(ph, str) and ph.startswith("http") else
-                   f"<div style='margin:6px auto;width:64px;display:flex;justify-content:center'>{logo(tm, 56)}</div>")
-            col.markdown(f"<div class='stat-card' style='text-align:center'><div class='stat-label'>{r.label}</div>{img}"
-                         f"<div style='font-weight:700'>{r['name']}</div><div class='stat-sub'>{logo(tm, 14)} {r.team} · "
-                         f"{r.gar_g:+.2f} GAR/g</div></div>", unsafe_allow_html=True)
+    _cards(d, lambda r: f"{logo(str(r.team).split('/')[-1], 14)} {r.team} · {r.gar_g:+.2f} GAR/g")
     out = d[["Rank", "pos_rank", "name", "team", "pos", "gp", "gar_g", "gar", "value_g"] + list(COMP)].rename(columns={
         "pos_rank": "Pos rank", "name": "Player", "team": "Team", "pos": "Pos", "gp": "GP", "gar_g": "GAR/g", "gar": "GAR",
         "value_g": "Value/g", **COMP})
@@ -118,6 +125,8 @@ with t_career:
     srt = c[2].radio("Sort by", ["GAR", "GAR/g"], horizontal=True, key="pr_car_sort")
     x = car[(car.gp >= mg) & car.pos.isin(pos)].sort_values("gar" if srt == "GAR" else "gar_g", ascending=False).head(200)
     x["name"] = x.player.map(D.names())
+    x["team"] = x.player.map(board.sort_values("season").groupby("player").team.last()).fillna("")
+    _cards(x, lambda r: f"{int(r.gp)} games · {r.gar:+.1f} GAR · {r.gar_g:+.2f}/g")
     car_out = pd.DataFrame({"Player": x.name, "Pos": x.pos, "Seasons": x.seasons,
                             "Span": x["first"].map(D.season_label) + " to " + x["last"].map(D.season_label),
                             "GP": x.gp, "GAR": x.gar, "GAR/g": x.gar_g})
