@@ -9,6 +9,7 @@ _last = [0.0]
 
 
 def get(url, params=None, timeout=90, tries=3, delay=0.8):
+    why = "no response"
     for i in range(tries):
         wait = delay - (time.time() - _last[0])
         if wait > 0:
@@ -18,7 +19,10 @@ def get(url, params=None, timeout=90, tries=3, delay=0.8):
             _last[0] = time.time()
             if r.status_code == 200:
                 return r
-        except requests.RequestException:
+            why = f"HTTP {r.status_code}"
+        except requests.RequestException as e:
             _last[0] = time.time()
-        time.sleep(3 * (i + 1))
-    raise RuntimeError(f"GET failed: {url}")
+            why = repr(e)
+        if i < tries - 1:
+            time.sleep(3 * (i + 1))
+    raise RuntimeError(f"GET failed after {tries} tries ({why}): {url}")

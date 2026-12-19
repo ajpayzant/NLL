@@ -30,6 +30,12 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -r requirements.txt
+      - name: Restore last nllstats dump
+        uses: actions/cache@v4
+        with:
+          path: data/cache/nllstats_jsonfiles.zip
+          key: nllstats-dump-${{ github.run_id }}
+          restore-keys: nllstats-dump-
       - name: Refresh
         run: python -m nll.refresh
       - name: Commit data

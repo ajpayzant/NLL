@@ -27,9 +27,18 @@ WP_POSTS = "https://www.nll.com/wp-json/wp/v2/posts"
 
 # ---------------------------------------------------------------- 1. nllstats dump
 def nllstats_dump(refresh: bool = True) -> dict[str, pd.DataFrame]:
+    """History dump. nllstats.com is a small site and sometimes fails a download; the last good
+    zip (kept between Action runs by actions/cache) is used then, since it only changes weekly."""
     p = CACHE / "nllstats_jsonfiles.zip"
     if refresh or not p.exists():
-        p.write_bytes(get(NLLSTATS_ZIP, timeout=300).content)
+        try:
+            body = get(NLLSTATS_ZIP, timeout=300, tries=5).content
+            zipfile.ZipFile(io.BytesIO(body)).testzip()      # reject a truncated / HTML error body
+            p.write_bytes(body)
+        except (RuntimeError, zipfile.BadZipFile) as e:
+            if not p.exists():
+                raise
+            print(f"nllstats dump download failed, using the cached copy: {e}", flush=True)
     z = zipfile.ZipFile(io.BytesIO(p.read_bytes()))
     out = {}
     for f in ["games", "game_scoring", "goals", "penalties", "players", "teams"]:
